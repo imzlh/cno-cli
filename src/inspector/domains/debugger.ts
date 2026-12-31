@@ -26,6 +26,7 @@ const INITIAL_PAUSE_SETTLE_MS = 50
 const UNENABLED_PAUSE_GRACE_MS = 2000
 
 interface KnownScript extends ScriptParsedPayload {
+	revision?: number
 	paths: string[]
 	aliases: string[]
 }
@@ -429,13 +430,15 @@ export class DebuggerDomain {
 		if (changed) this.syncNativeBreakpoints()
 	}
 
-	onScriptParsed(data: ScriptParsedPayload): void {
+	onScriptParsed(data: ScriptParsedPayload, revision?: number): void {
 		const executionContextId = data.executionContextId ?? 1
 		if (executionContextId !== 1 && this.contexts && !this.contexts.has(executionContextId)) return
+		const previous = this.knownScripts.get(data.scriptId)
+		if (revision !== undefined && previous?.revision !== undefined && revision <= previous.revision) return
 		const paths = executionContextId === 1 ? [data.scriptId] : [data.sourcePath || data.url]
 		if (data.sourcePath && data.sourcePath !== paths[0]) paths.push(data.sourcePath)
 		const aliases = [data.url, ...paths].map(breakpointPath)
-		const script: KnownScript = { ...data, executionContextId, paths, aliases }
+		const script: KnownScript = { ...data, revision: revision ?? previous?.revision, executionContextId, paths, aliases }
 		this.knownScripts.set(script.scriptId, script)
 		if (this.enabled) this.emitScriptParsed(script)
 		let changed = false

@@ -317,6 +317,7 @@ export class Evaluator {
 				return this.serializer.resolve(a.objectId)
 			}
 			const value = owner.resolveObject?.(a.objectId)
+			this.contexts!.assertLive(owner)
 			if (value === undefined) throw new Error('Could not find object with given id')
 			return value
 		}
@@ -345,6 +346,7 @@ export class Evaluator {
 		const thrown = Error.isError(e) ? e : new Error(message)
 		let exception
 		try {
+			if (context) this.contexts!.assertLive(context)
 			exception = context
 				? this.contexts!.trackObject(context, context.remoteObject!(thrown, group), group)
 				: this.serializer.serialize(thrown, group, { preview: true })
@@ -377,6 +379,7 @@ export class Evaluator {
 		group: string,
 		options: { returnByValue?: boolean; generatePreview?: boolean },
 	): EvaluateResponse {
+		this.contexts!.assertLive(context)
 		const result = options.returnByValue
 			? primitiveRemoteObject(value) ?? { type: 'object', value: jsonSafeValue(value) }
 			: this.contexts!.trackObject(
@@ -386,6 +389,7 @@ export class Evaluator {
 					: primitiveRemoteObject(value) ?? { type: 'object', description: safeString(value) },
 				group,
 			)
+		this.contexts!.assertLive(context)
 		return { result }
 	}
 

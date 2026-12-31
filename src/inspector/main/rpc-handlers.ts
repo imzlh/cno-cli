@@ -32,8 +32,11 @@ export function createRpcHandlers(
 			const context = contexts?.select({ contextId: scoped.executionContextId })
 			const source = context?.getScriptSource ? context.getScriptSource(scoped.sourcePath) : scoped.source
 			if (source === undefined) throw new CDPError(CdpErrorCode.ServerError, 'Script source unavailable in this context')
-			if (typeof source === 'string') return { scriptSource: source }
-			return Promise.resolve(source).then(scriptSource => ({ scriptSource }))
+			const publish = (scriptSource: string) => {
+				if (context) contexts!.assertLive(context)
+				return { scriptSource }
+			}
+			return typeof source === 'string' ? publish(source) : Promise.resolve(source).then(publish)
 		},
 		evaluate: (q) => q.paused
 			? evaluator.evaluateSync(q, q.callFrameId === undefined ? undefined : pauseController.frame(q.callFrameId))
@@ -46,7 +49,11 @@ export function createRpcHandlers(
 			const context = contexts?.select(q)
 			if (context) {
 				const result = context.globalLexicalScopeNames?.() ?? []
-				return Array.isArray(result) ? { names: result } : Promise.resolve(result).then(names => ({ names }))
+				const publish = (names: string[]) => {
+					contexts!.assertLive(context)
+					return { names }
+				}
+				return Array.isArray(result) ? publish(result) : Promise.resolve(result).then(publish)
 			}
 			return { names: Object.keys(engine.getGlobalLexVar()) }
 		},
@@ -65,9 +72,13 @@ export function createRpcHandlers(
 					objectGroup,
 				})
 				if (properties && typeof properties === 'object' && typeof Reflect.get(properties, 'then') === 'function') {
-					return Promise.resolve(properties).then((value) => contexts!.trackProperties(context, value, objectGroup))
+					return Promise.resolve(properties).then((value) => {
+						contexts!.assertLive(context)
+						return value
+					})
 				}
-				return contexts!.trackProperties(context, properties as { result: PropertyDescriptor[]; internalProperties?: PropertyDescriptor[] }, objectGroup)
+				contexts!.assertLive(context)
+				return properties as { result: PropertyDescriptor[]; internalProperties?: PropertyDescriptor[] }
 			}
 			if (!serializer.has(q.objectId)) throw new CDPError(CdpErrorCode.ServerError, 'Could not find object with given id')
 			const group = q.objectGroup ?? serializer.groupOf(q.objectId) ?? 'runtime'

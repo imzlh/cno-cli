@@ -70,6 +70,36 @@ function addScript(h: Harness, scriptId: string, url: string): void {
     h.domain.onScriptParsed({ scriptId, url, length: 10, endLine: 5 } as Parameters<DebuggerDomain['onScriptParsed']>[0]);
 }
 
+Deno.test('debugger: reordered snapshots retain unseen scripts without replacing newer metadata', async () => {
+    const { domain, dispatcher, scriptParsed, events } = newDomain();
+    domain.setContexts([{ id: 2, uniqueId: 'page', name: 'page', origin: '', auxData: {} }]);
+    await dispatcher.dispatch('Debugger.enable', {});
+    const original = {
+        scriptId: 'page-script', executionContextId: 2, url: 'https://page.test/repeated.js',
+        length: 10, endLine: 2, isModule: false,
+    };
+    const latest = { ...original, length: 25, endLine: 4, isModule: true };
+    domain.onScriptParsed(original, 1);
+    domain.onScriptParsed(latest, 3);
+    domain.onScriptParsed({ ...original, length: 15 }, 2);
+    domain.onScriptParsed({ ...original, scriptId: 'earlier-script', url: 'https://page.test/earlier.js' }, 2);
+    deepStrictEqual(scriptParsed().map(event => [event.params.scriptId, event.params.length]), [
+        ['page-script', 10], ['page-script', 25], ['earlier-script', 10],
+    ]);
+    await dispatcher.dispatch('Debugger.disable', {});
+    events.length = 0;
+    await dispatcher.dispatch('Debugger.enable', {});
+    const retained = scriptParsed().find(event => event.params.scriptId === original.scriptId);
+    ok(retained);
+    strictEqual(retained.params.length, latest.length);
+    strictEqual(retained.params.endLine, latest.endLine);
+    strictEqual(retained.params.isModule, true);
+    domain.setContexts([]);
+    events.length = 0;
+    domain.onScriptParsed({ ...original, scriptId: 'late-destroyed-script' }, 2);
+    strictEqual(events.length, 0);
+});
+
 Deno.test({ name: 'debugger: URL breakpoints span contexts, script breakpoints share only native sites', timeout: 5000 }, async () => {
     let resumed = Promise.withResolvers<void>();
     let paused = Promise.withResolvers<Emitted>();

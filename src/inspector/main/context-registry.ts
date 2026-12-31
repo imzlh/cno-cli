@@ -238,11 +238,52 @@ export class InspectorContextRegistry {
     while (this.uniqueIds.has(uniqueId)) uniqueId += '-'
     const localStore = adapter.remoteObject ? null : new ContextObjectStore(id)
     const namespace = localStore ?? new ContextObjectNamespace(id, adapter)
+    const releaseObjects = (objects: Iterable<string>, groups: Iterable<string>): void => {
+      if (localStore) {
+        localStore.dispose()
+        return
+      }
+      const releases = adapter.releaseObject ? objects : groups
+      for (const key of releases) {
+        try {
+          const pending = adapter.releaseObject ? namespace.releaseObject(key) : namespace.releaseObjectGroup(key)
+          if (pending) void Promise.resolve(pending).catch(() => {})
+        } catch {}
+      }
+    }
     const effectiveAdapter: InspectorContextAdapter = {
       ...adapter,
-      remoteObject: namespace.remoteObject,
+      remoteObject: (value, objectGroup = 'runtime') => {
+        this.assertLive(record)
+        const object = namespace.remoteObject(value, objectGroup)
+        if (!this.isLive(record)) {
+          releaseObjects(object.objectId ? [object.objectId] : [], object.objectId ? [objectGroup] : [])
+          this.assertLive(record)
+        }
+        return object
+      },
       resolveObject: namespace.resolveObject,
-      getProperties: localStore || adapter.getProperties ? namespace.getProperties : undefined,
+      getProperties: localStore || adapter.getProperties ? (objectId, options) => {
+        this.assertLive(record)
+        const objectGroup = options?.objectGroup ?? this.groupOf(objectId) ?? 'runtime'
+        const properties = namespace.getProperties(objectId, options)
+        const publish = (value: { result: PropertyDescriptor[]; internalProperties?: PropertyDescriptor[] }) => {
+          if (!this.isLive(record)) {
+            const objects = new Set<string>()
+            const collect = (descriptor: PropertyDescriptor): void => {
+              if (descriptor.value?.objectId) objects.add(descriptor.value.objectId)
+              if (descriptor.get?.objectId) objects.add(descriptor.get.objectId)
+              if (descriptor.set?.objectId) objects.add(descriptor.set.objectId)
+            }
+            for (const descriptor of value.result) collect(descriptor)
+            for (const descriptor of value.internalProperties ?? []) collect(descriptor)
+            releaseObjects(objects, objects.size ? [objectGroup] : [])
+            this.assertLive(record)
+          }
+          return this.trackProperties(record, value, objectGroup)
+        }
+        return isThenableValue(properties) ? Promise.resolve(properties).then(publish) : publish(properties)
+      } : undefined,
       releaseObject: namespace.releaseObject,
       releaseObjectGroup: namespace.releaseObjectGroup,
     }
@@ -286,14 +327,23 @@ export class InspectorContextRegistry {
           if (this.nativeContexts.get(nativeContextId) === record) this.nativeContexts.delete(nativeContextId)
           if (!this.discovered.delete(id)) this.excluded.add(nativeContextId)
         }
-        this.onDispose?.(id)
+        const objects: string[] = []
+        const groups = new Set<string>()
         for (const [objectId, contextId] of this.objectContexts) {
           if (contextId === id) {
+            objects.push(objectId)
+            const group = this.objectGroups.get(objectId)
+            if (group !== undefined) groups.add(group)
             this.objectContexts.delete(objectId)
             this.objectGroups.delete(objectId)
           }
         }
         localStore?.dispose()
+        try {
+          this.onDispose?.(id)
+        } finally {
+          if (!localStore) releaseObjects(objects, groups)
+        }
       },
     }
     this.contexts.set(id, record)
@@ -344,6 +394,10 @@ export class InspectorContextRegistry {
     return this.contexts.get(record.id) === record
   }
 
+  assertLive(record: InspectorContextRecord): void {
+    if (!this.isLive(record)) throw this.unknown({ contextId: record.id })
+  }
+
   matches(
     context: InspectorContextRecord,
     selector: ContextSelector = {},
@@ -361,7 +415,7 @@ export class InspectorContextRegistry {
   }
 
   trackObject(context: InspectorContextRecord, object: RemoteObject, objectGroup = 'runtime'): RemoteObject {
-    if (!this.isLive(context)) throw this.unknown({ contextId: context.id })
+    this.assertLive(context)
     if (object.objectId) {
       const existing = this.objectContexts.get(object.objectId)
       if (existing !== undefined && existing !== context.id) {
@@ -378,6 +432,7 @@ export class InspectorContextRegistry {
     properties: { result: PropertyDescriptor[]; internalProperties?: PropertyDescriptor[] },
     objectGroup = 'runtime',
   ): { result: PropertyDescriptor[]; internalProperties?: PropertyDescriptor[] } {
+    this.assertLive(context)
     const track = (descriptor: PropertyDescriptor): void => {
       if (descriptor.value) this.trackObject(context, descriptor.value, objectGroup)
       if (descriptor.get) this.trackObject(context, descriptor.get, objectGroup)
@@ -385,6 +440,7 @@ export class InspectorContextRegistry {
     }
     for (const descriptor of properties.result) track(descriptor)
     for (const descriptor of properties.internalProperties ?? []) track(descriptor)
+    this.assertLive(context)
     return properties
   }
 

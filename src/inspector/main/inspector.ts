@@ -289,6 +289,7 @@ export class Inspector {
 	}
 
 	private serializeContextValue(record: InspectorContextRecord, value: unknown, objectGroup = 'runtime'): RemoteObject {
+		this.contextRegistry.assertLive(record)
 		const custom = record.remoteObject?.(value, objectGroup)
 		if (custom) return this.contextRegistry.trackObject(record, custom, objectGroup)
 		return primitiveRemoteObject(value) ?? { type: 'object', description: String(value) }
@@ -296,7 +297,8 @@ export class Inspector {
 
 	private resolveContextObject(record: InspectorContextRecord, objectId: string): unknown {
 		if (this.contextRegistry.contextForObject(objectId) !== record) return undefined
-		return record.resolveObject?.(objectId)
+		const value = record.resolveObject?.(objectId)
+		return this.contextRegistry.isLive(record) ? value : undefined
 	}
 
 	private emitDomainEvent(

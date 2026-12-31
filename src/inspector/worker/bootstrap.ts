@@ -115,7 +115,7 @@ export function bootstrapDebugWorker(): void {
 	const externalDomainNames = new Set<string>()
 	const applyContexts = (state: Pick<HostState, 'contexts' | 'contextRevision' | 'scripts'>): void => {
 		if (runtimeDomain.setHostState(state)) debuggerDomain.setContexts(state.contexts)
-		if (state.scripts) for (const script of state.scripts) debuggerDomain.onScriptParsed(script)
+		if (state.scripts) for (const script of state.scripts) debuggerDomain.onScriptParsed(script, state.contextRevision)
 	}
 	const applyHostState = (state: HostState): void => {
 		targetDomain.setTarget(state.target ?? null)

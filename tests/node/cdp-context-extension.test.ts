@@ -4,6 +4,9 @@ import { RuntimeDomain } from '../../src/inspector/domains/runtime';
 import { InspectorContextRegistry } from '../../src/inspector/main/context-registry';
 import { Hooks } from '../../src/inspector/main/hooks';
 import { Serializer } from '../../src/inspector/main/remote-object';
+import { Evaluator } from '../../src/inspector/main/evaluator';
+import { PauseController } from '../../src/inspector/main/pause-controller';
+import { createRpcHandlers } from '../../src/inspector/main/rpc-handlers';
 import type { MainEndpoint } from '../../src/inspector/transport/main-endpoint';
 import type { WorkerEndpoint } from '../../src/inspector/transport/worker-endpoint';
 
@@ -140,6 +143,153 @@ Deno.test('inspector context promotion preserves scripts and invalidates old con
         workerChannel.stop();
         hooks.teardown();
     }
+});
+
+Deno.test('inspector context disposal releases only its adapter objects despite cleanup reentry', () => {
+    const registry = new InspectorContextRegistry(id => {
+        if (id !== context.id) return;
+        strictEqual(registry.contextForObject(first.objectId!), null);
+        strictEqual(registry.contextForObject(second.objectId!), null);
+        throw new Error('host cleanup failed');
+    });
+    const released: string[] = [];
+    const context = registry.register({
+        name: 'page', origin: '', auxData: {}, evaluate: () => undefined,
+        remoteObject: (value) => ({ type: 'object', objectId: String(value) }),
+        releaseObject(id) {
+            released.push(id);
+            context.dispose();
+            if (id === 'first') throw new Error('host object is already gone');
+        },
+    });
+    const sibling = registry.register({
+        name: 'sibling', origin: '', auxData: {}, evaluate: () => undefined,
+        remoteObject: () => ({ type: 'object', objectId: 'first' }),
+        releaseObject(id) { released.push('sibling:' + id); },
+    });
+    const first = registry.trackObject(context, context.remoteObject!('first'), 'shared');
+    const second = registry.trackObject(context, context.remoteObject!('second'), 'shared');
+    const retained = registry.trackObject(sibling, sibling.remoteObject!({}), 'shared');
+    throws(() => context.dispose(), /host cleanup failed/);
+    context.dispose();
+    deepStrictEqual(released, ['first', 'second']);
+    strictEqual(registry.contextForObject(first.objectId!), null);
+    strictEqual(registry.contextForObject(second.objectId!), null);
+    strictEqual(registry.contextForObject(retained.objectId!), sibling);
+    sibling.dispose();
+    deepStrictEqual(released, ['first', 'second', 'sibling:first']);
+    const grouped = registry.register({
+        name: 'grouped', origin: '', auxData: {}, evaluate: () => undefined,
+        remoteObject: (value) => ({ type: 'object', objectId: String(value) }),
+        releaseObjectGroup(group) { released.push('group:' + group); },
+    });
+    registry.trackObject(grouped, grouped.remoteObject!('first'), 'one');
+    registry.trackObject(grouped, grouped.remoteObject!('second'), 'one');
+    registry.trackObject(grouped, grouped.remoteObject!('third'), 'two');
+    grouped.dispose();
+    deepStrictEqual(released.slice(-2), ['group:one', 'group:two']);
+});
+
+Deno.test('inspector source, lexical and property callbacks cannot publish after context revocation', async () => {
+    const endpoint = { emit: () => true } as MainEndpoint;
+    const serializer = new Serializer();
+    const hooks = new Hooks(endpoint, serializer);
+    const registry = new InspectorContextRegistry(id => hooks.disposeContext(id));
+    const evaluator = new Evaluator(serializer, registry);
+    const pause = new PauseController(endpoint, serializer, () => false, () => ({ scriptId: '', url: '' }));
+    const handlers = createRpcHandlers(serializer, evaluator, hooks, pause, registry);
+    for (const asynchronous of [false, true]) {
+        for (const operation of ['source', 'lexical', 'properties'] as const) {
+            const source = Promise.withResolvers<string>();
+            const lexical = Promise.withResolvers<string[]>();
+            const properties = Promise.withResolvers<{ result: [] }>();
+            const context = registry.register({
+                name: operation, origin: '', auxData: {}, evaluate: () => undefined,
+                remoteObject: () => ({ type: 'object', objectId: 'object' }),
+                getScriptSource() {
+                    if (asynchronous) return source.promise;
+                    context.dispose();
+                    return '42';
+                },
+                globalLexicalScopeNames() {
+                    if (asynchronous) return lexical.promise;
+                    context.dispose();
+                    return ['answer'];
+                },
+                getProperties() {
+                    if (asynchronous) return properties.promise;
+                    context.dispose();
+                    return { result: [] };
+                },
+            });
+            const script = hooks.frameLocationFor('https://context.test/revoked.js', context.id);
+            const object = registry.trackObject(context, context.remoteObject!({}));
+            const request = () => operation === 'source'
+                ? handlers.getScriptSource!({ scriptId: script.scriptId })
+                : operation === 'lexical'
+                    ? handlers.globalLexicalScopeNames!({ contextId: context.id })
+                    : handlers.getProperties!({ objectId: object.objectId! });
+            if (asynchronous) {
+                const pending = request();
+                context.dispose();
+                source.resolve('42');
+                lexical.resolve(['answer']);
+                properties.resolve({ result: [] });
+                await rejects(Promise.resolve(pending), CDPError);
+            } else throws(request, CDPError);
+        }
+    }
+    for (const asynchronous of [false, true]) {
+        for (const grouped of [false, true]) {
+            const released: string[] = [];
+            const properties = {
+                result: [{
+                    name: 'late', value: { type: 'object' as const, objectId: 'late' },
+                    get: { type: 'function' as const, objectId: 'getter' },
+                    set: { type: 'function' as const, objectId: 'setter' },
+                }],
+                internalProperties: [{ name: '[[Prototype]]', value: { type: 'object' as const, objectId: 'late' } }],
+            };
+            const pending = Promise.withResolvers<typeof properties>();
+            const context = registry.register({
+                name: 'late-properties', origin: '', auxData: {}, evaluate: () => undefined,
+                remoteObject: () => ({ type: 'object', objectId: 'root' }),
+                releaseObject: grouped ? undefined : id => { released.push(id); },
+                releaseObjectGroup: group => { released.push('group:' + group); },
+                getProperties() {
+                    if (asynchronous) return pending.promise;
+                    context.dispose();
+                    return properties;
+                },
+            });
+            const object = registry.trackObject(context, context.remoteObject!({}), 'owned');
+            const request = () => handlers.getProperties!({ objectId: object.objectId! });
+            if (asynchronous) {
+                const response = request();
+                context.dispose();
+                pending.resolve(properties);
+                await rejects(Promise.resolve(response), CDPError);
+            } else throws(request, CDPError);
+            deepStrictEqual(released, grouped ? ['group:owned', 'group:owned'] : ['root', 'late', 'getter', 'setter']);
+        }
+    }
+    const released: string[] = [];
+    const pending = Promise.withResolvers<{ result: [{ name: string; value: { type: 'object'; objectId: string } }] }>();
+    const context = registry.register({
+        name: 'settling-properties', origin: '', auxData: {}, evaluate: () => undefined,
+        remoteObject: () => ({ type: 'object', objectId: 'root' }),
+        releaseObject(id) { released.push(id); },
+        getProperties: () => pending.promise,
+    });
+    const object = registry.trackObject(context, context.remoteObject!({}));
+    const response = handlers.getProperties!({ objectId: object.objectId! });
+    pending.resolve({ result: [{ name: 'child', value: { type: 'object', objectId: 'child' } }] });
+    await Promise.resolve();
+    await Promise.resolve();
+    context.dispose();
+    await rejects(Promise.resolve(response), CDPError);
+    deepStrictEqual(released, ['root', 'child']);
+    hooks.teardown();
 });
 
 Deno.test('inspector invalidates cached source when a native script batch overflows', () => {

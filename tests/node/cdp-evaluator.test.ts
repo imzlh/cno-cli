@@ -1,6 +1,7 @@
 import { ok, strictEqual } from 'node:assert';
 import { Evaluator } from '../../src/inspector/main/evaluator';
 import { Serializer } from '../../src/inspector/main/remote-object';
+import { InspectorContextRegistry, type InspectorContextRecord } from '../../src/inspector/main/context-registry';
 import { RuntimeDomain } from '../../src/inspector/domains/runtime';
 import type { EvaluateResponse } from '../../src/inspector/shared/cdp';
 import type { RpcParams } from '../../src/inspector/shared/rpc-contract';
@@ -15,6 +16,93 @@ function newEvaluator(): { evaluator: Evaluator; serializer: Serializer } {
 function compile(evaluator: Evaluator, expression: string, persistScript = true): ReturnType<Evaluator['compileScript']> {
     return evaluator.compileScript({ expression, sourceURL: 'test.js', persistScript });
 }
+
+Deno.test('evaluator: revoked contexts cannot publish synchronous, awaited or serialized completions', async () => {
+    const registry = new InspectorContextRegistry();
+    const evaluator = new Evaluator(new Serializer(), registry);
+    for (const returnByValue of [false, true]) {
+        let record: InspectorContextRecord;
+        let remoteCalls = 0;
+        record = registry.register({
+            name: 'revoked', origin: '', auxData: {},
+            evaluate() { record.dispose(); return 42; },
+            remoteObject() { remoteCalls++; return { type: 'number', value: 42 }; },
+        });
+        const response = evaluator.evaluateSync({ contextId: record.id, expression: '42', returnByValue });
+        ok(response.exceptionDetails, 'a synchronous callback must not publish after revoking itself');
+        strictEqual(remoteCalls, 0, 'a revoked adapter must not serialize the result or its error');
+    }
+    for (const operation of ['evaluate', 'callFunctionOn', 'runScript', 'awaitPromise'] as const) {
+        const pending = Promise.withResolvers<number>();
+        let remoteCalls = 0;
+        const record = registry.register({
+            name: operation, origin: '', auxData: {},
+            evaluate: () => pending.promise,
+            callFunctionOn: () => pending.promise,
+            compile: () => () => pending.promise,
+            awaitPromise: () => pending.promise,
+            resolveObject: () => pending.promise,
+            remoteObject() { remoteCalls++; return { type: 'object', subtype: 'promise', objectId: 'pending' }; },
+        });
+        let response: Promise<EvaluateResponse>;
+        const options = { contextId: record.id, awaitPromise: true, returnByValue: true };
+        if (operation === 'evaluate') response = evaluator.evaluate({ ...options, expression: 'pending' });
+        else if (operation === 'callFunctionOn') response = evaluator.callFunctionOn({ ...options, functionDeclaration: 'function() {}' });
+        else if (operation === 'runScript') {
+            const compiled = await evaluator.compileScript({ contextId: record.id, expression: 'pending' });
+            ok(compiled.scriptId);
+            response = evaluator.runScript({ ...options, scriptId: compiled.scriptId });
+        } else {
+            const object = registry.trackObject(record, record.remoteObject!(pending.promise));
+            ok(object.objectId);
+            response = evaluator.awaitPromise({ ...options, promiseObjectId: object.objectId });
+        }
+        const before = remoteCalls;
+        record.dispose();
+        pending.resolve(42);
+        ok((await response).exceptionDetails, operation + ' must reject completion after revocation');
+        strictEqual(remoteCalls, before, operation + ' must not reenter a revoked adapter');
+    }
+    let record: InspectorContextRecord;
+    record = registry.register({
+        name: 'getter', origin: '', auxData: {},
+        evaluate: () => ({ get value() { record.dispose(); return 42; } }),
+    });
+    const response = await evaluator.evaluate({ contextId: record.id, expression: 'object', returnByValue: true });
+    ok(response.exceptionDetails, 'serialization getters must not publish a revoked context result');
+    let calls = 0;
+    record = registry.register({
+        name: 'arguments', origin: '', auxData: {}, evaluate: () => undefined,
+        remoteObject: () => ({ type: 'object', objectId: 'argument' }),
+        resolveObject() { record.dispose(); return {}; },
+        callFunctionOn() { calls++; return 42; },
+    });
+    const argument = registry.trackObject(record, record.remoteObject!({}));
+    const called = await evaluator.callFunctionOn({
+        contextId: record.id, functionDeclaration: 'function(value) { return value }', arguments: [{ objectId: argument.objectId }],
+    });
+    ok(called.exceptionDetails);
+    strictEqual(calls, 0, 'argument resolution must not call into a revoked context');
+    for (const grouped of [false, true]) {
+        const released: string[] = [];
+        record = registry.register({
+            name: 'serializer', origin: '', auxData: {}, evaluate: () => ({}),
+            remoteObject() { record.dispose(); return { type: 'object', objectId: 'late' }; },
+            releaseObject: grouped ? undefined : id => { released.push(id); },
+            releaseObjectGroup: group => { released.push('group:' + group); },
+        });
+        const response = await evaluator.evaluate({ contextId: record.id, expression: 'object', objectGroup: 'owned' });
+        ok(response.exceptionDetails);
+        strictEqual(released.join(','), grouped ? 'group:owned' : 'late', 'revoked serialization must release newly returned handles');
+    }
+    record = registry.register({
+        name: 'fallback-serializer', origin: '', auxData: {},
+        evaluate: () => ({ get constructor() { record.dispose(); return Object; } }),
+    });
+    const fallback = await evaluator.evaluate({ contextId: record.id, expression: 'object' });
+    ok(fallback.exceptionDetails);
+    strictEqual(record.resolveObject!('cno.ctx.' + record.id + ':obj:1'), undefined, 'fallback serialization must not repopulate a disposed store');
+});
 
 Deno.test('evaluator: runScript on an unknown scriptId is an error, not a crash', async () => {
     const { evaluator } = newEvaluator();
