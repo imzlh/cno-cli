@@ -1,19 +1,10 @@
-/* Node's stream iterator helpers: map/filter/forEach/reduce/some/every/find/
- * take/drop/flatMap/iterator/compose plus Duplex.from.
- *
- * Every expectation here was captured from real `node v24.18.0` first, then
- * asserted against cno, rather than derived from the docs. Where node's own
- * behaviour is surprising it is called out in a comment and matched anyway,
- * because parity is the point.
- */
 import { strictEqual, deepStrictEqual, ok, throws, rejects } from 'node:assert';
 import { getEventListeners } from 'node:events';
-import { Readable, Duplex, Transform, PassThrough } from 'node:stream';
+import { Readable, Writable, Duplex, Transform, PassThrough } from 'node:stream';
+import { withTimeout } from '../_helpers/timeout';
 
 const tick = () => new Promise<void>((r) => { setImmediate(r); });
 const sleep = (ms: number) => new Promise<void>((r) => { setTimeout(r, ms); });
-
-// --- basic transforms --------------------------------------------------------
 
 Deno.test('stream helpers: forEach visits every item and resolves undefined', async () => {
     const seen: unknown[] = [];
@@ -41,12 +32,7 @@ Deno.test('stream helpers: chained filter+map+drop+take', async () => {
     deepStrictEqual(out, [40]);
 });
 
-// --- 3. concurrency: input order preserved despite inverted delays -----------
-
 Deno.test('stream helpers: map concurrency emits in INPUT order with inverted delays', async () => {
-    // Later items finish first (delay decreases with index). The output must
-    // still be in input order — this is the guarantee that map()'s promise queue
-    // exists to provide.
     for (const concurrency of [1, 2, 5]) {
         const finished: number[] = [];
         const out = await Readable.from([1, 2, 3, 4, 5]).map(async (x) => {
@@ -94,8 +80,6 @@ for (const [concurrency, expected] of [[1, 1], [2, 2], [4, 4], [16, 8], [undefin
         strictEqual(max, expected, `max in-flight at concurrency=${concurrency ?? 'default'}`);
     });
 }
-
-// --- 4. early termination destroys the source -------------------------------
 
 Deno.test('stream helpers: break out of a for-await over map destroys the source', async () => {
     const src = Readable.from([1, 2, 3, 4, 5]);
@@ -148,8 +132,6 @@ Deno.test('stream helpers: some/every/find results without a match', async () =>
     strictEqual(await Readable.from([]).find(() => true), undefined);
 });
 
-// --- 5. errors ---------------------------------------------------------------
-
 Deno.test('stream helpers: throwing and rejecting mappers destroy the source', async () => {
     for (const mapper of [
         (value: unknown) => { if (value === 2) throw new Error('boom'); return value; },
@@ -178,8 +160,6 @@ Deno.test('stream helpers: throwing filter/forEach/reduce all reject and destroy
         strictEqual(src.destroyed, true, `${name} destroyed source`);
     }
 });
-
-// --- 6. reduce ---------------------------------------------------------------
 
 Deno.test('stream helpers: reduce with and without an initial value', async () => {
     strictEqual(await Readable.from([1, 2, 3]).reduce((a, b) => (a as number) + (b as number)), 6);
@@ -230,8 +210,6 @@ Deno.test('stream helpers: map callback receives (value, { signal })', async () 
     deepStrictEqual(seen, [['a', true], ['b', true]]);
 });
 
-// --- 7. AbortSignal ---------------------------------------------------------
-
 Deno.test('stream helpers: aborting mid-flight rejects with ABORT_ERR and destroys source', async () => {
     const ac = new AbortController();
     const src = Readable.from([1, 2, 3]);
@@ -270,8 +248,6 @@ Deno.test('stream helpers: abort rejects forEach and reduce', async () => {
         await rejects(() => p, (e: Error & { code?: string }) => e.code === 'ABORT_ERR');
     }
 });
-
-// --- 8. argument validation -------------------------------------------------
 
 Deno.test('stream helpers: map/filter/flatMap throw SYNCHRONOUSLY on a bad fn', () => {
     const bad = (e: Error & { code?: string }) => e.code === 'ERR_INVALID_ARG_TYPE';
@@ -331,8 +307,6 @@ Deno.test('stream helpers: calling a helper with new throws', () => {
     throws(() => new M(), (e: Error & { code?: string }) => e.code === 'ERR_ILLEGAL_CONSTRUCTOR');
 });
 
-// --- 9. flatMap flattening --------------------------------------------------
-
 Deno.test('stream helpers: flatMap flattens iterables and async iterables', async () => {
     deepStrictEqual(await Readable.from([1, 2]).flatMap((x) => [x, (x as number) * 10]).toArray(), [1, 10, 2, 20]);
     deepStrictEqual(await Readable.from(['ab']).flatMap((x) => x).toArray(), ['a', 'b']);
@@ -354,8 +328,6 @@ Deno.test('stream helpers: flatMap rejects non-iterable results', async () => {
     await rejects(() => Readable.from([1]).flatMap(() => null).toArray(), TypeError);
     await rejects(() => Readable.from([1]).flatMap(() => undefined).toArray(), TypeError);
 });
-
-// --- 10. iterator({ destroyOnReturn }) --------------------------------------
 
 Deno.test('stream helpers: iterator({destroyOnReturn:false}) leaves the stream alive', async () => {
     const src = Readable.from([1, 2, 3, 4]);
@@ -594,8 +566,6 @@ Deno.test('stream helpers: Transform and PassThrough toArray collect, abort and 
     }
 });
 
-// --- 12. compose -----------------------------------------------------------
-
 Deno.test('stream helpers: compose creates a read-only object stream and releases its AbortSignal listener', async () => {
     const controller = new AbortController();
     const composed = Readable.from([1, 2]).compose(new PassThrough({ objectMode: true }), {
@@ -626,21 +596,40 @@ Deno.test('stream helpers: compose propagates a transform error', async () => {
     await rejects(() => Readable.from([1, 2]).compose(t).toArray(), (e: Error) => e.message === 'tfail');
 });
 
-Deno.test('stream helpers: early exit from a composed stream destroys the source', async () => {
-    const src = Readable.from([1, 2, 3, 4]);
-    deepStrictEqual(await src.compose(new PassThrough({ objectMode: true })).take(1).toArray(), [1]);
-    await tick();
-    strictEqual(src.destroyed, true);
+Deno.test('stream helpers: Duplex.from and compose bound read-ahead and close the source on early exit', async () => {
+    for (const kind of ['iterable', 'generator', 'pair', 'compose']) {
+        let pulled = 0;
+        let closed = false;
+        function* values() {
+            try {
+                while (pulled < 200) yield ++pulled;
+            } finally {
+                closed = true;
+            }
+        }
+        const stream = kind === 'iterable' ? Duplex.from(values())
+            : kind === 'generator' ? Duplex.from(async function* () { yield* values(); })
+            : kind === 'pair' ? Duplex.from({ readable: Readable.from(values()) })
+            : Readable.from(values()).compose(new PassThrough({ objectMode: true }));
+        await tick();
+        if (kind === 'iterable' || kind === 'generator') strictEqual(pulled, 0, kind);
+        ok(stream.readableLength <= stream.readableHighWaterMark, kind);
+        deepStrictEqual(await stream.take(2).toArray(), [1, 2], kind);
+        await tick();
+        ok(pulled < 200, kind);
+        strictEqual(closed, true, kind);
+        strictEqual(stream.destroyed, true, kind);
+    }
 });
-
-// --- 13. Duplex.from -------------------------------------------------------
 
 Deno.test('stream helpers: Duplex.from over the supported body types', async () => {
     const duplex = Duplex.from([1, 2, 3]);
     deepStrictEqual(await duplex.map((x) => (x as number) * 5).toArray(), [5, 10, 15]);
     deepStrictEqual(await Duplex.from(new Set([1, 2])).toArray(), [1, 2]);
-    // A string is pushed whole, not split into characters.
-    deepStrictEqual((await Duplex.from('abc').toArray()).map(String), ['abc']);
+    strictEqual(Duplex.from('abc').read(), 'abc');
+    const bytes = Buffer.from([1, 2]);
+    strictEqual(Duplex.from(bytes).read(), bytes);
+    deepStrictEqual(await Duplex.from(Uint8Array.of(1, 2)).toArray(), [1, 2]);
     deepStrictEqual(await Duplex.from((async function* () { yield 1; yield 2; })()).toArray(), [1, 2]);
     deepStrictEqual(await Duplex.from(async function* () { yield 5; yield 6; }).toArray(), [5, 6]);
     deepStrictEqual(await Duplex.from(Readable.from([9])).toArray(), [9]);
@@ -657,10 +646,55 @@ Deno.test('stream helpers: Duplex.from(transform generator) is writable and read
     deepStrictEqual((await p).map(String), ['AB']);
 });
 
-Deno.test('stream helpers: Duplex.from({readable, writable}) pair', async () => {
-    const r = Readable.from([1, 2]);
-    const w = new PassThrough({ objectMode: true });
-    deepStrictEqual(await Duplex.from({ readable: r, writable: w }).toArray(), [1, 2]);
+Deno.test('stream helpers: Duplex.from pairs forward completion and teardown errors', async () => {
+    const reader = Readable.from([1, 2]);
+    const written: unknown[] = [];
+    const writer = new Writable({ objectMode: true, write(chunk, _encoding, done) { written.push(chunk); done(); } });
+    const pair = Duplex.from({ readable: reader, writable: writer });
+    pair.end('written');
+    deepStrictEqual(await pair.toArray(), [1, 2]);
+    deepStrictEqual(written, ['written']);
+    strictEqual(writer.writableFinished, true);
+
+    const input = new PassThrough({ objectMode: true });
+    const output = new PassThrough({ objectMode: true });
+    const duplex = Duplex.from({ readable: input, writable: output });
+    input.end('input');
+    duplex.end('output');
+    deepStrictEqual(await withTimeout(duplex.toArray()), ['input']);
+    deepStrictEqual(await withTimeout(output.toArray()), ['output']);
+
+    for (const side of ['readable', 'writable']) {
+        const failure = new Error(side);
+        for (const exit of ['abort', 'end', 'silent']) {
+            const options = {
+                emitClose: exit !== 'silent',
+                destroy(_error: Error | null, done: (error: Error) => void) {
+                    if (exit === 'silent') done(failure);
+                    else queueMicrotask(() => done(failure));
+                },
+            };
+            const inner = side === 'readable' ? new Readable({ ...options, read() {} }) : new Writable(options);
+            if (exit === 'silent') inner.once(side === 'readable' ? 'end' : 'finish', () => inner.destroy());
+            const outer = Duplex.from({ [side]: inner });
+            const errors: Error[] = [];
+            outer.on('error', error => errors.push(error));
+            const closed = new Promise<void>(resolve => outer.once('close', resolve));
+            if (exit === 'abort') outer.destroy();
+            else if (inner instanceof Readable) {
+                inner.push(null);
+                outer.resume();
+            } else outer.end();
+            await withTimeout(closed);
+            strictEqual(inner.closed, true);
+            deepStrictEqual(errors, exit === 'silent' ? [] : [failure]);
+        }
+    }
+
+    const interrupted = new Readable({ read() {} });
+    const pending = Duplex.from(interrupted).toArray();
+    interrupted.destroy();
+    await rejects(withTimeout(pending), { code: 'ERR_STREAM_PREMATURE_CLOSE' });
 });
 
 Deno.test('stream helpers: Duplex.from(Transform) round-trips a write', async () => {
