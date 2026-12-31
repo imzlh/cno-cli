@@ -156,10 +156,15 @@ Deno.test('EventSource: retired socket callbacks cannot affect its replacement o
         old.readable?.(null);
         await withTimeout(reopened.promise, 1000, 'replacement SSE connection');
         const current = sockets[1]!;
-        current.readable?.(engine.encodeString('data: current\n\n'));
+        source.onmessage = event => {
+            messages.push(event.data);
+            if (event.data === 'current') Reflect.apply(Reflect.get(source, 'processChunk'), source,
+                [engine.encodeString('\ndata: nested\r\n\r\n')]);
+        };
+        current.readable?.(engine.encodeString('data: current\r\r'));
         old.readable?.(engine.encodeString('data: stale\n\n'));
         old.failed?.(new Error('late failure'));
-        deepStrictEqual(messages, ['current']);
+        deepStrictEqual(messages, ['current', 'nested']);
         strictEqual(errors, 1);
         strictEqual(current.closed, 0);
         strictEqual(source.readyState, SourceEventSource.OPEN);
