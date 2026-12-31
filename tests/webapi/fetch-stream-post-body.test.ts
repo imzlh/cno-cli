@@ -1,6 +1,11 @@
 import { rejects, strictEqual } from 'node:assert';
 import { createServer } from 'node:http';
+import { getCurlInitHook, setCurlInitHook } from '../../cno/src/utils/network-hooks.ts';
+import { fetch as observedFetch } from '../../cno/src/webapi/fetch/perform.ts';
 import { withServer } from '../_helpers/network.ts';
+import { withTimeout } from '../_helpers/timeout.ts';
+
+const algorithm = import.meta.use('algorithm');
 
 Deno.test({ name: 'fetch: abort interrupts a pending upload read and releases its reader', timeout: 5000 }, async () => {
     const controller = new AbortController();
@@ -17,9 +22,8 @@ Deno.test({ name: 'fetch: abort interrupts a pending upload read and releases it
             return new Promise<void>(() => {});
         },
     });
-    const pending = fetch('http://127.0.0.1:1/', {
-        method: 'POST', body, duplex: 'half', signal: controller.signal,
-    });
+    const init = { method: 'POST', body, duplex: 'half' as const, signal: controller.signal };
+    const pending = fetch('http://127.0.0.1:1/', init);
     const rejected = rejects(pending, error => error === reason);
     await reading.promise;
     controller.abort(reason);
@@ -28,52 +32,49 @@ Deno.test({ name: 'fetch: abort interrupts a pending upload read and releases it
     strictEqual(body.locked, false);
 });
 
-Deno.test({ name: 'fetch: streamed POST bodies stay in memory and use POST semantics', timeout: 10000 }, async () => {
-    await withServer(createServer((req, res) => {
-        const chunks: Buffer[] = [];
-        req.on('data', (chunk) => chunks.push(Buffer.from(chunk)));
-        req.on('end', () => {
-            res.setHeader('content-type', 'text/plain');
-            res.end(`${req.method}:${Buffer.concat(chunks).toString('hex')}`);
-        });
-    }), async (port) => {
-        const body = new ReadableStream<Uint8Array>({
-            start(controller) {
-                controller.enqueue(new Uint8Array([0, 1, 2, 255]));
-                controller.close();
-            },
-        });
-        const response = await fetch(`http://127.0.0.1:${port}/git-upload-pack`, {
-            method: 'POST',
-            headers: { 'content-type': 'application/x-git-upload-pack-request' },
-            body,
-            duplex: 'half',
-        });
-        strictEqual(await response.text(), 'POST:000102ff');
+Deno.test('fetch: streamed POST preserves chunk order and binary bytes', () => withServer(createServer((request, response) => {
+    const chunks: Buffer[] = [];
+    request.on('data', chunk => chunks.push(chunk));
+    request.on('end', () => response.end(request.method + ':' + Buffer.concat(chunks).toString('hex')));
+}), async port => {
+    const body = new ReadableStream<Uint8Array>({
+        start(controller) {
+            controller.enqueue(Uint8Array.of(0, 1));
+            controller.enqueue(Uint8Array.of(2, 255));
+            controller.close();
+        },
     });
-});
+    const init = { method: 'POST', body, duplex: 'half' as const };
+    const response = await fetch('http://127.0.0.1:' + port, init);
+    strictEqual(await response.text(), 'POST:000102ff');
+    strictEqual(body.locked, false);
+}));
 
-Deno.test({ name: 'fetch: delayed response consumption keeps all streamed chunks', timeout: 10000 }, async () => {
-    const chunkSize = 64 * 1024;
-    const chunks = [
-        new Uint8Array(chunkSize).fill(0x11),
-        new Uint8Array(chunkSize).fill(0x22),
-        new Uint8Array(chunkSize).fill(0x33),
-    ];
-    await withServer(createServer((_req, res) => {
-        res.setHeader('content-type', 'application/octet-stream');
-        for (const chunk of chunks) res.write(chunk);
-        res.end();
-    }), async (port) => {
-        const response = await fetch(`http://127.0.0.1:${port}/large-response`);
-        await new Promise((resolve) => setTimeout(resolve, 50));
-        const body = new Uint8Array(await response.arrayBuffer());
-        strictEqual(body.byteLength, chunkSize * chunks.length);
-        strictEqual(body[0], 0x11);
-        strictEqual(body[chunkSize - 1], 0x11);
-        strictEqual(body[chunkSize], 0x22);
-        strictEqual(body[chunkSize * 2 - 1], 0x22);
-        strictEqual(body[chunkSize * 2], 0x33);
-        strictEqual(body[body.length - 1], 0x33);
+Deno.test({ name: 'fetch: delayed consumption resumes the paused transport without losing bytes', timeout: 10000 }, async () => {
+    const payload = new Uint8Array(1024 * 1024);
+    for (let index = 0; index < payload.length; index += 4096) payload.fill(index / 4096, index, index + 4096);
+    const paused = Promise.withResolvers<void>();
+    const previous = getCurlInitHook();
+    setCurlInitHook(handle => {
+        const pause = handle.pauseRecv;
+        handle.pauseRecv = () => {
+            pause.call(handle);
+            paused.resolve();
+        };
     });
+    try {
+        await withServer(createServer((_request, response) => response.end(payload)), async port => {
+            const controller = new AbortController();
+            try {
+                const response = await observedFetch('http://127.0.0.1:' + port, { signal: controller.signal });
+                await withTimeout(paused.promise, 3000, 'receive pause');
+                const bytes = await response.bytes();
+                strictEqual(algorithm.bytesEqual(bytes, payload), true);
+            } finally {
+                controller.abort();
+            }
+        });
+    } finally {
+        setCurlInitHook(previous);
+    }
 });

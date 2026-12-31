@@ -1,141 +1,121 @@
-import { strictEqual, rejects } from 'node:assert';
+import { rejects, strictEqual } from 'node:assert';
 import { createReadStream } from 'node:fs';
-import { createServer, RequestListener } from 'node:http';
-import { AddressInfo } from 'node:net';
+import { createServer } from 'node:http';
+import { createServer as createTcpServer, type Socket } from 'node:net';
+import { getFetchHook, setFetchHook } from '../../cno/src/utils/network-hooks.ts';
+import { fetch as observedFetch } from '../../cno/src/webapi/fetch/perform.ts';
 import { decodeUtf8 } from '../_helpers/bytes.ts';
+import { withServer } from '../_helpers/network.ts';
+import { withTempPath } from '../_helpers/temp.ts';
+import { withTimeout } from '../_helpers/timeout.ts';
 
-async function withFetchServer(listener: RequestListener, run: (port: number) => Promise<void>): Promise<void> {
-    const server = createServer(listener);
+Deno.test('fetch: GET and HEAD reject request bodies', async () => {
+    for (const method of ['GET', 'HEAD']) await rejects(fetch('http://127.0.0.1/', { method, body: 'x' }), TypeError);
+});
+
+Deno.test('fetch: empty statuses have no body and ordinary responses are single-use', () => withServer(createServer((request, response) => {
+    if (request.url === '/empty') response.writeHead(204).end();
+    else response.end('café');
+}), async port => {
+    const origin = 'http://127.0.0.1:' + port;
+    const empty = await fetch(origin + '/empty');
+    strictEqual(empty.status, 204);
+    strictEqual(empty.body, null);
+    await rejects(empty.json(), SyntaxError);
+    strictEqual(await empty.text(), '');
+    const response = await fetch(origin);
+    strictEqual(decodeUtf8(await response.arrayBuffer()), 'café');
+    await rejects(response.text(), TypeError);
+}));
+
+Deno.test({ name: 'fetch: a 205 with unexpected bytes drains without waiting for a body reader', timeout: 10000 }, async () => {
+    const previous = getFetchHook();
+    const finished = Promise.withResolvers<boolean>();
+    const server = createTcpServer(socket => {
+        socket.on('error', () => socket.destroy());
+        socket.once('data', () => {
+            socket.write('HTTP/1.1 205 Reset Content\r\nContent-Length: 1048576\r\nConnection: close\r\n\r\n');
+            socket.end(new Uint8Array(1024 * 1024));
+        });
+    });
+    setFetchHook({ onFinished: event => finished.resolve(event.success) });
     try {
-        await new Promise<void>((resolve, reject) => {
-            const onError = (error: Error) => {
-                server.removeListener('listening', onListening);
-                reject(error);
-            };
-            const onListening = () => {
-                server.removeListener('error', onError);
-                resolve();
-            };
-            server.once('error', onError);
+        await withServer(server, async port => {
+            const controller = new AbortController();
             try {
-                server.listen(0, '127.0.0.1', onListening);
-            } catch (error) {
-                server.removeListener('error', onError);
-                reject(error);
+                const response = await observedFetch('http://127.0.0.1:' + port, { signal: controller.signal });
+                strictEqual(response.status, 205);
+                strictEqual(response.body, null);
+                strictEqual(await withTimeout(finished.promise, 3000, '205 drain'), true);
+            } finally {
+                controller.abort();
             }
         });
-        await run((server.address() as AddressInfo).port);
     } finally {
-        if (server.listening) {
-            await new Promise<void>((resolve) => server.close(() => resolve()));
+        setFetchHook(previous);
+    }
+});
+
+Deno.test({ name: 'fetch: abort from another response callback closes the stalled connection', timeout: 10000 }, async () => {
+    const controller = new AbortController();
+    const reason = new Error('stop stalled response');
+    const previous = getFetchHook();
+    const closed = Promise.withResolvers<void>();
+    let stalled: Socket | undefined;
+    const server = createServer((request, response) => {
+        if (request.url !== '/stall') return response.end('trigger');
+        stalled = request.socket;
+        stalled.once('close', closed.resolve);
+        response.write('first');
+    });
+    await withServer(server, async port => {
+        try {
+            const origin = 'http://127.0.0.1:' + port;
+            const response = await observedFetch(origin + '/stall', { signal: controller.signal });
+            const reader = response.body!.getReader();
+            strictEqual(decodeUtf8((await reader.read()).value!), 'first');
+            const pending = rejects(reader.read(), error => error === reason);
+            setFetchHook({ onData: () => controller.abort(reason) });
+            strictEqual(await (await observedFetch(origin)).text(), 'trigger');
+            await withTimeout(Promise.all([pending, closed.promise]), 3000, 'aborted response cleanup');
+        } finally {
+            setFetchHook(previous);
+            controller.abort(reason);
+            stalled?.destroy();
         }
-    }
-}
-
-for (const method of ['GET', 'HEAD']) {
-    Deno.test({ name: `fetch: ${method} with body rejects`, timeout: 10000 }, async () => {
-        await rejects(
-            () => fetch('http://127.0.0.1/', { method, body: 'x' }),
-            `fetch ${method} with body must reject`,
-        );
-    });
-}
-
-// fetch: 204/241/304 responses must not expose a usable body (null).
-Deno.test({ name: 'fetch: 204 response has no body, rejects json and reads as empty text', timeout: 10000 }, async () => {
-    await withFetchServer((_req, res) => {
-        res.statusCode = 204;
-        res.end();
-    }, async (port) => {
-        const res = await fetch(`http://127.0.0.1:${port}/`);
-        strictEqual(res.status, 204);
-        strictEqual(res.body, null);
-        await rejects(() => res.json(), 'json() on empty 204 must reject');
-        strictEqual(await res.text(), '');
     });
 });
 
-// fetch: response body can only be consumed once.
-Deno.test({ name: 'fetch: response body is single-use', timeout: 10000 }, async () => {
-    await withFetchServer((_req, res) => { res.end('payload'); }, async (port) => {
-        const res = await fetch(`http://127.0.0.1:${port}/`);
-        strictEqual(await res.text(), 'payload');
-        await rejects(() => res.text(), 'second body consumption must throw');
-    });
-});
-
-// fetch: arrayBuffer decodes utf8 bytes faithfully.
-Deno.test({ name: 'fetch: arrayBuffer returns raw bytes', timeout: 10000 }, async () => {
-    await withFetchServer((_req, res) => {
-        res.setHeader('content-type', 'text/plain');
-        res.end('café');
-    }, async (port) => {
-        const res = await fetch(`http://127.0.0.1:${port}/`);
-        const buf = await res.arrayBuffer();
-        strictEqual(decodeUtf8(buf), 'café');
-    });
-});
-
-Deno.test({ name: 'fetch upstream node: accepts fs ReadStream request bodies', timeout: 10000 }, async () => {
-    const file = Deno.makeTempFileSync({ prefix: 'cno-fetch-node-stream-', suffix: '.txt' });
+Deno.test('fetch upstream node: accepts fs ReadStream request bodies', () => withTempPath('fetch-readstream', async file => {
     const payload = 'node stream body\nsecond line';
-    try {
-        Deno.writeTextFileSync(file, payload);
-        await withFetchServer((req, res) => {
-            let body = '';
-            req.setEncoding('utf8');
-            req.on('data', (chunk) => { body += chunk; });
-            req.on('end', () => res.end(body));
-        }, async (port) => {
-            const response = await fetch(`http://127.0.0.1:${port}/echo`, {
-                method: 'POST',
-                body: createReadStream(file) as unknown as BodyInit,
-                duplex: 'half',
-            });
-            strictEqual(await response.text(), payload);
-        });
-    } finally {
-        Deno.removeSync(file);
-    }
-});
-
-// fetch: redirect by default follows (manual mode keeps opaque-redirect).
-Deno.test({ name: 'fetch: follows 302 redirect by default', timeout: 10000 }, async () => {
-    await withFetchServer((req, res) => {
-        if (req.url === '/redir') { res.statusCode = 302; res.setHeader('location', '/final'); res.end(); return; }
-        res.end('final-body');
-    }, async (port) => {
-        const res = await fetch(`http://127.0.0.1:${port}/redir`);
-        strictEqual(res.status, 200);
-        strictEqual(res.url, `http://127.0.0.1:${port}/final`);
-        strictEqual(await res.text(), 'final-body');
+    Deno.writeTextFileSync(file, payload);
+    await withServer(createServer((request, response) => request.pipe(response)), async port => {
+        const init = { method: 'POST', body: createReadStream(file) as unknown as BodyInit, duplex: 'half' as const };
+        const response = await fetch('http://127.0.0.1:' + port, init);
+        strictEqual(await response.text(), payload);
     });
-});
+}));
 
-Deno.test({ name: 'fetch: non-redirect 3xx responses resolve normally', timeout: 10000 }, async () => {
-    await withFetchServer((req, res) => {
-        if (req.url === '/no-location') { res.statusCode = 302; res.end('not a redirect'); return; }
-        res.statusCode = 304;
-        res.setHeader('x-cache', 'hit');
-        res.end();
-    }, async (port) => {
-        const noLocation = await fetch(`http://127.0.0.1:${port}/no-location`);
+Deno.test('fetch: follows only redirects with Location and discards intermediate bodies', () => withServer(createServer((request, response) => {
+    switch (request.url) {
+        case '/redirect': return response.writeHead(302, { location: '/final' }).end('intermediate');
+        case '/no-location': return response.writeHead(302).end('not a redirect');
+        case '/not-modified': return response.writeHead(304, { 'x-cache': 'hit' }).end();
+        default: response.end('final-body');
+    }
+}), async port => {
+    const origin = 'http://127.0.0.1:' + port;
+    const response = await fetch(origin + '/redirect');
+    strictEqual(response.status, 200);
+    strictEqual(response.url, origin + '/final');
+    strictEqual(await response.text(), 'final-body');
+    for (const redirect of ['follow', 'error'] as const) {
+        const noLocation = await fetch(origin + '/no-location', { redirect });
         strictEqual(noLocation.status, 302);
         strictEqual(await noLocation.text(), 'not a redirect');
-        const notModified = await fetch(`http://127.0.0.1:${port}/not-modified`);
-        strictEqual(notModified.status, 304);
-        strictEqual(notModified.headers.get('x-cache'), 'hit');
-        strictEqual(notModified.body, null);
-    });
-});
-
-Deno.test({ name: 'fetch: redirect error ignores 3xx without Location', timeout: 10000 }, async () => {
-    await withFetchServer((_req, res) => {
-        res.statusCode = 302;
-        res.end('not a redirect');
-    }, async (port) => {
-        const response = await fetch(`http://127.0.0.1:${port}/`, { redirect: 'error' });
-        strictEqual(response.status, 302);
-        strictEqual(await response.text(), 'not a redirect');
-    });
-});
+    }
+    const notModified = await fetch(origin + '/not-modified');
+    strictEqual(notModified.status, 304);
+    strictEqual(notModified.headers.get('x-cache'), 'hit');
+    strictEqual(notModified.body, null);
+}));

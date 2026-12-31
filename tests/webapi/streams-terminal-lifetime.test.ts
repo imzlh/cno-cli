@@ -92,7 +92,6 @@ for (const terminal of ['close', 'error', 'cancel'] as const) {
             };
             const callback = () => { source.payload[0] = 1; };
             const stream = new ReadableStream(source);
-            Reflect.set(controller, '_onEnqueueCallback', callback);
             Reflect.set(controller, '_onDequeueCallback', callback);
             const sourceRef = new WeakRef(source);
             const callbackRef = new WeakRef(callback);
