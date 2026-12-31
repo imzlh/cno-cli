@@ -32,6 +32,22 @@ Deno.test('webapi fetch upstream: Headers iteration callbacks and Set-Cookie edg
     ]);
     strictEqual(cookies.get('SET-COOKIE'), 'foo=bar, bar=baz, baz=qat');
     deepStrictEqual(cookies.getSetCookie(), ['foo=bar', 'bar=baz', 'baz=qat']);
+
+    const record = {
+        get first() {
+            Object.defineProperty(record, 'hidden', { enumerable: false });
+            Reflect.deleteProperty(record, 'deleted');
+            return 'one';
+        },
+        hidden: 'two', deleted: 'three', [Symbol('ignored')]: 'four',
+    };
+    const descriptors: PropertyKey[] = [];
+    const proxy = new Proxy(record, { getOwnPropertyDescriptor(target, name) {
+        descriptors.push(name);
+        return Reflect.getOwnPropertyDescriptor(target, name);
+    } });
+    deepStrictEqual([...new Headers(proxy)], [['first', 'one']]);
+    deepStrictEqual(descriptors, ['first', 'hidden', 'deleted']);
 });
 
 Deno.test('webapi fetch upstream: Headers iteration observes live mutations', () => {
@@ -60,43 +76,42 @@ Deno.test('webapi fetch upstream: Headers iteration observes live mutations', ()
     deepStrictEqual(iterator.next().value, ['b', '2']);
     deepStrictEqual(iterator.next(), { done: true, value: undefined });
 
-    // A set-replace that shrinks the set-cookie list below a mid-run value
-    // index ends the run instead of yielding a non-string entry.
-    const shrink = new Headers([['set-cookie', 'a=1'], ['set-cookie', 'b=2'], ['z', '9']]);
-    const shrinkIt = shrink.entries();
-    deepStrictEqual(shrinkIt.next().value, ['set-cookie', 'a=1']);
-    shrink.set('set-cookie', 'only=1');
-    deepStrictEqual(shrinkIt.next().value, ['z', '9']);
-    deepStrictEqual(shrinkIt.next(), { done: true, value: undefined });
-
-    // Appending to the current cookie run between next() calls stays visible.
-    const grow = new Headers([['set-cookie', 'a=1'], ['z', '9']]);
-    const growIt = grow.entries();
-    deepStrictEqual(growIt.next().value, ['set-cookie', 'a=1']);
-    grow.append('set-cookie', 'b=2');
-    deepStrictEqual(growIt.next().value, ['set-cookie', 'b=2']);
-    deepStrictEqual(growIt.next().value, ['z', '9']);
-    deepStrictEqual(growIt.next(), { done: true, value: undefined });
-
-    // The cursor is a position in the flattened list. Inserting a key before
-    // a partially consumed cookie run therefore makes the first cookie repeat.
-    const insertBeforeCookie = new Headers([['set-cookie', 'a=1'], ['z', '9']]);
-    const insertIt = insertBeforeCookie.entries();
-    deepStrictEqual(insertIt.next().value, ['set-cookie', 'a=1']);
-    insertBeforeCookie.append('a', '0');
-    deepStrictEqual(insertIt.next().value, ['set-cookie', 'a=1']);
-    deepStrictEqual(insertIt.next().value, ['z', '9']);
-    deepStrictEqual(insertIt.next(), { done: true, value: undefined });
+    for (const mutation of ['shrink', 'grow', 'insert'] as const) {
+        const cookies = new Headers([['set-cookie', 'a=1'], ['z', '9']]);
+        if (mutation === 'shrink') cookies.append('set-cookie', 'b=2');
+        const entries = cookies.entries(), keys = cookies.keys(), values = cookies.values();
+        deepStrictEqual(entries.next().value, ['set-cookie', 'a=1']);
+        strictEqual(keys.next().value, 'set-cookie');
+        strictEqual(values.next().value, 'a=1');
+        if (mutation === 'shrink') cookies.set('set-cookie', 'only=1');
+        if (mutation === 'grow') cookies.append('set-cookie', 'b=2');
+        if (mutation === 'insert') cookies.append('a', '0');
+        const expected = [['z', '9']];
+        if (mutation !== 'shrink') expected.unshift(['set-cookie', mutation === 'grow' ? 'b=2' : 'a=1']);
+        deepStrictEqual([...entries], expected);
+        deepStrictEqual([...keys], expected.map(([name]) => name));
+        deepStrictEqual([...values], expected.map(([, value]) => value));
+    }
 });
 
 Deno.test('webapi fetch upstream: Headers reject malformed names values and init pairs', () => {
     throws(() => new Headers({ 'He y': 'ok' }), TypeError);
     throws(() => new Headers({ 'H\u00e9-y': 'ok' }), TypeError);
     throws(() => new Headers({ 'He-y': '\u0103k' }), TypeError);
-    throws(() => new Headers([['1']] as unknown as Array<[string, string]>), TypeError);
+    for (const invalid of [['1'], ['x', 'y', 'z'], 'xy', ['x', Symbol()]]) {
+        throws(() => new Headers([invalid] as HeadersInit), TypeError);
+    }
     throws(() => new Headers([['x', '\u0000x']]), TypeError);
 
-    const headers = new Headers();
+    let reads = 0;
+    const pair: [string, string] = ['x', 'ignored'];
+    Object.defineProperty(pair, Symbol.iterator, { get() {
+        reads++;
+        return function* () { yield 'X'; yield '\r\n trimmed \t\n'; };
+    } });
+    const headers = new Headers([pair]);
+    strictEqual(reads, 1);
+    strictEqual(headers.get('x'), 'trimmed');
     for (const method of ['delete', 'get', 'has', 'forEach'] as const) {
         throws(() => Reflect.apply(headers[method], headers, []), TypeError);
     }
