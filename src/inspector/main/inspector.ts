@@ -66,11 +66,6 @@ const DEFAULT_CONTEXT: ExecutionContextDescription = {
 	auxData: { isDefault: true },
 }
 
-const BUILTIN_DOMAINS = new Set([
-	'Runtime', 'Debugger', 'Console', 'Network', 'Fetch', 'Target', 'Schema',
-	'Log', 'Profiler', 'HeapProfiler', 'CNO',
-])
-
 export class Inspector {
 	private readonly port: number
 	private readonly host: string
@@ -157,7 +152,6 @@ export class Inspector {
 		if (!/^[A-Za-z][A-Za-z0-9_]*$/.test(name)) {
 			throw new TypeError('Inspector domain name must be an identifier')
 		}
-		if (BUILTIN_DOMAINS.has(name)) throw new Error('Inspector domain is reserved: ' + name)
 		if ([...this.domains.values()].some((domain) => domain.name === name && !domain.disposed)) {
 			throw new Error('Inspector domain is already registered: ' + name)
 		}

@@ -204,20 +204,25 @@ export class Evaluator {
 		return this.serializer.resolve(objectId)
 	}
 
-	async compileScript(q: RpcParams['compileScript']): Promise<CompileScriptResponse> {
+	compileScript(q: RpcParams['compileScript']): CompileScriptResponse | Promise<CompileScriptResponse> {
 		const sourceURL = q.sourceURL || '<compiled>'
 		const context = this.contexts?.select(q)
 		if (context) {
 			if (!context.compile) return { exceptionDetails: compileError(new Error('compileScript is not supported by this execution context'), context.id) }
 			try {
-				const compiled = await context.compile(q.expression, sourceURL)
-				const run = typeof compiled === 'function'
-					? () => Reflect.apply(compiled, undefined, [])
-					: () => compiled
-				const scriptId = 'script:' + (++nextCompiledScriptId)
-				this.evictCompiledScript()
-				this.compiledScripts.set(scriptId, { run, context, persist: !!q.persistScript })
-				return { scriptId }
+				const compiled = context.compile(q.expression, sourceURL)
+				const publish = (value: unknown): CompileScriptResponse => {
+					const run = typeof value === 'function'
+						? () => Reflect.apply(value, undefined, [])
+						: () => value
+					const scriptId = 'script:' + (++nextCompiledScriptId)
+					this.evictCompiledScript()
+					this.compiledScripts.set(scriptId, { run, context, persist: !!q.persistScript })
+					return { scriptId }
+				}
+				return isThenable(compiled)
+					? Promise.resolve(compiled).then(publish, (error) => ({ exceptionDetails: compileError(error, context.id) }))
+					: publish(compiled)
 			} catch (error) {
 				return { exceptionDetails: compileError(error, context.id) }
 			}

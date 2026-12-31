@@ -236,6 +236,8 @@ export class RuntimeDomain {
 	setHostState(state: HostState): void {
 		const next = new Map<number, ExecutionContextDescription>()
 		const nextUnique = new Map<string, number>()
+		next.set(DEFAULT_CONTEXT.id, DEFAULT_CONTEXT)
+		nextUnique.set(DEFAULT_CONTEXT.uniqueId, DEFAULT_CONTEXT.id)
 		for (const raw of state.contexts) {
 			if (!Number.isInteger(raw.id) || raw.id <= 0 || typeof raw.uniqueId !== 'string' || raw.uniqueId.length === 0) continue
 			if (raw.id === DEFAULT_CONTEXT.id) continue
@@ -249,10 +251,6 @@ export class RuntimeDomain {
 			}
 			next.set(context.id, context)
 			nextUnique.set(context.uniqueId, context.id)
-		}
-		if (!next.has(DEFAULT_CONTEXT.id)) {
-			next.set(DEFAULT_CONTEXT.id, DEFAULT_CONTEXT)
-			nextUnique.set(DEFAULT_CONTEXT.uniqueId, DEFAULT_CONTEXT.id)
 		}
 		const previousContexts = this.contexts
 		for (const [id, previous] of previousContexts) {

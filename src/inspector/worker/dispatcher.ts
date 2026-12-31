@@ -37,7 +37,7 @@ export type ExternalDomainHandler = (
 
 export class CDPDispatcher {
 	private handlers = new Map<string, CDPHandler>()
-	private externalMethods = new Map<string, Set<string>>()
+	private externalMethods = new Map<string, Map<string, CDPHandler | undefined>>()
 	private domains = new Set<string>()
 
 	register(method: string, handler: CDPHandler): void {
@@ -52,15 +52,22 @@ export class CDPDispatcher {
 
 	/** Register application-owned commands without allowing built-in overrides. */
 	registerExternalDomain(name: string, commands: readonly string[], handler: ExternalDomainHandler): boolean {
-		if (this.domains.has(name) && !this.externalMethods.has(name)) return false
 		this.unregisterExternalDomain(name)
-		const methods = new Set<string>()
+		const methods = new Map<string, CDPHandler | undefined>()
 		for (const command of commands) {
 			if (!/^[A-Za-z_$][A-Za-z0-9_$]*$/.test(command)) continue
 			const method = name + '.' + command
-			if (this.handlers.has(method)) continue
-			this.handlers.set(method, (params, session) => handler(command, params, session))
-			methods.add(method)
+			const existing = this.handlers.get(method)
+			methods.set(method, existing)
+			const external = (params: CdpParams, session?: CDPSessionContext) => handler(command, params, session)
+			if (existing && shouldRunBuiltinPrelude(name, command)) {
+				this.handlers.set(method, async (params, session) => {
+					await existing(params, session)
+					return await external(params, session)
+				})
+			} else {
+				this.handlers.set(method, external)
+			}
 		}
 		if (methods.size > 0) {
 			this.externalMethods.set(name, methods)
@@ -72,7 +79,10 @@ export class CDPDispatcher {
 	unregisterExternalDomain(name: string): void {
 		const methods = this.externalMethods.get(name)
 		if (!methods) return
-		for (const method of methods) this.handlers.delete(method)
+		for (const [method, original] of methods) {
+			if (original) this.handlers.set(method, original)
+			else this.handlers.delete(method)
+		}
 		this.externalMethods.delete(name)
 		const prefix = name + '.'
 		if (![...this.handlers.keys()].some((method) => method.startsWith(prefix))) this.domains.delete(name)
@@ -88,4 +98,15 @@ export class CDPDispatcher {
 		if (!h) throw new CDPError(CdpErrorCode.MethodNotFound, `Unknown CDP method: ${method}`)
 		return await h(params, session)
 	}
+}
+
+function shouldRunBuiltinPrelude(domain: string, command: string): boolean {
+	return domain === 'Runtime' && (
+		command === 'enable'
+		|| command === 'disable'
+		|| command === 'runIfWaitingForDebugger'
+		|| command === 'discardConsoleEntries'
+		|| command === 'releaseObject'
+		|| command === 'releaseObjectGroup'
+	)
 }

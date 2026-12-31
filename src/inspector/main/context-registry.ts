@@ -2,6 +2,7 @@ import { CDPError, CdpErrorCode } from '../shared/errors'
 import type { PropertyDescriptor, RemoteObject } from '../shared/cdp'
 import type { ContextSelector } from '../shared/rpc-contract'
 import type { ExecutionContextDescription } from '../shared/wire'
+import { Serializer } from './remote-object'
 
 /** Host supplied execution context. The callbacks run on the main thread. */
 export interface InspectorContextAdapter {
@@ -35,6 +36,134 @@ export interface InspectorContextRecord extends InspectorContextAdapter {
 const DEFAULT_CONTEXT_ID = 1
 const DEFAULT_CONTEXT_UNIQUE_ID = '1'
 
+class ContextObjectStore {
+	private readonly serializer = new Serializer()
+	private readonly prefix: string
+
+	constructor(contextId: number) {
+		this.prefix = 'cno.ctx.' + contextId + ':'
+	}
+
+	remoteObject = (value: unknown, objectGroup?: string): RemoteObject => {
+		return this.rewrite(this.serializer.serialize(value, objectGroup ?? 'runtime', { preview: true }))
+	}
+
+	resolveObject = (objectId: string): unknown => {
+		const local = this.localId(objectId)
+		return local === null ? undefined : this.serializer.resolve(local)
+	}
+
+	getProperties = (objectId: string, options?: {
+		ownProperties?: boolean
+		accessorPropertiesOnly?: boolean
+		generatePreview?: boolean
+		objectGroup?: string
+	}): { result: PropertyDescriptor[] } => {
+		const local = this.localId(objectId)
+		if (local === null) return { result: [] }
+		const group = options?.objectGroup ?? this.serializer.groupOf(local) ?? 'runtime'
+		const result = this.serializer.getProperties(local, group, options?.accessorPropertiesOnly).result
+		return { result: result.map((descriptor) => this.rewriteDescriptor(descriptor)) }
+	}
+
+	releaseObject = (objectId: string): void => {
+		const local = this.localId(objectId)
+		if (local !== null) this.serializer.release(local)
+	}
+
+	releaseObjectGroup = (objectGroup: string): void => {
+		this.serializer.releaseGroup(objectGroup)
+	}
+
+	dispose(): void {
+		this.serializer.clear()
+	}
+
+	private localId(objectId: string): string | null {
+		return objectId.startsWith(this.prefix) ? objectId.slice(this.prefix.length) : null
+	}
+
+	private rewrite(object: RemoteObject): RemoteObject {
+		return object.objectId ? { ...object, objectId: this.prefix + object.objectId } : object
+	}
+
+	private rewriteDescriptor(descriptor: PropertyDescriptor): PropertyDescriptor {
+		return {
+			...descriptor,
+			...(descriptor.value ? { value: this.rewrite(descriptor.value) } : {}),
+			...(descriptor.get ? { get: this.rewrite(descriptor.get) } : {}),
+			...(descriptor.set ? { set: this.rewrite(descriptor.set) } : {}),
+		}
+	}
+}
+
+class ContextObjectNamespace {
+	private readonly prefix: string
+
+	constructor(private readonly contextId: number, private readonly adapter: InspectorContextAdapter) {
+		this.prefix = 'cno.ctx.' + contextId + ':'
+	}
+
+	remoteObject = (value: unknown, objectGroup?: string): RemoteObject =>
+		this.wrap(this.adapter.remoteObject!(value, objectGroup))
+
+	resolveObject = (objectId: string): unknown => {
+		const raw = this.unwrap(objectId)
+		return raw === null ? undefined : this.adapter.resolveObject?.(raw)
+	}
+
+	getProperties = (objectId: string, options?: Parameters<NonNullable<InspectorContextAdapter['getProperties']>>[1]) => {
+		const raw = this.unwrap(objectId)
+		if (raw === null || !this.adapter.getProperties) return { result: [] as PropertyDescriptor[] }
+		const result = this.adapter.getProperties(raw, options)
+		if (isThenableValue(result)) return Promise.resolve(result).then((value) => this.rewriteProperties(value))
+		return this.rewriteProperties(result)
+	}
+
+	callFunctionOn = (functionDeclaration: string, objectId: string | undefined, arguments_: unknown[]) =>
+		this.adapter.callFunctionOn?.(functionDeclaration, objectId === undefined ? undefined : this.unwrap(objectId) ?? undefined, arguments_)
+
+	awaitPromise = (objectId: string) => {
+		const raw = this.unwrap(objectId)
+		return raw === null ? undefined : this.adapter.awaitPromise?.(raw)
+	}
+
+	releaseObject = (objectId: string) => {
+		const raw = this.unwrap(objectId)
+		if (raw !== null) return this.adapter.releaseObject?.(raw)
+	}
+
+	releaseObjectGroup = (objectGroup: string) => this.adapter.releaseObjectGroup?.(objectGroup)
+
+	private unwrap(objectId: string): string | null {
+		return objectId.startsWith(this.prefix) ? objectId.slice(this.prefix.length) : null
+	}
+
+	private wrap(object: RemoteObject): RemoteObject {
+		return object.objectId ? { ...object, objectId: this.prefix + object.objectId } : object
+	}
+
+	private rewriteProperties(properties: { result: PropertyDescriptor[]; internalProperties?: PropertyDescriptor[] }) {
+		const rewrite = (descriptor: PropertyDescriptor): PropertyDescriptor => ({
+			...descriptor,
+			...(descriptor.value ? { value: this.wrap(descriptor.value) } : {}),
+			...(descriptor.get ? { get: this.wrap(descriptor.get) } : {}),
+			...(descriptor.set ? { set: this.wrap(descriptor.set) } : {}),
+		})
+		return {
+			...properties,
+			result: properties.result.map(rewrite),
+			...(properties.internalProperties
+				? { internalProperties: properties.internalProperties.map(rewrite) }
+				: {}),
+		}
+	}
+}
+
+function isThenableValue(value: unknown): value is PromiseLike<unknown> {
+	return typeof value === 'object' && value !== null && typeof Reflect.get(value, 'then') === 'function'
+}
+
 /** Owns application contexts and rejects stale or ambiguous selectors. */
 export class InspectorContextRegistry {
   private readonly contexts = new Map<number, InspectorContextRecord>()
@@ -53,6 +182,35 @@ export class InspectorContextRegistry {
     if (uniqueId === DEFAULT_CONTEXT_UNIQUE_ID || this.uniqueIds.has(uniqueId)) {
       throw new CDPError(CdpErrorCode.InvalidParams, 'Execution context uniqueId is already registered: ' + uniqueId)
     }
+    const hasObjectCallbacks = !!(
+      adapter.remoteObject || adapter.resolveObject || adapter.getProperties
+      || adapter.callFunctionOn || adapter.awaitPromise
+    )
+    const localStore = hasObjectCallbacks ? null : new ContextObjectStore(id)
+    const namespace = localStore || !adapter.remoteObject || !adapter.resolveObject
+      ? null
+      : new ContextObjectNamespace(id, adapter)
+    const effectiveAdapter: InspectorContextAdapter = localStore
+      ? {
+        ...adapter,
+        remoteObject: localStore.remoteObject,
+        resolveObject: localStore.resolveObject,
+        getProperties: adapter.getProperties ?? localStore.getProperties,
+        releaseObject: adapter.releaseObject ?? localStore.releaseObject,
+        releaseObjectGroup: adapter.releaseObjectGroup ?? localStore.releaseObjectGroup,
+      }
+	  : namespace
+		? {
+			...adapter,
+			remoteObject: namespace.remoteObject,
+			resolveObject: namespace.resolveObject,
+			getProperties: adapter.getProperties ? namespace.getProperties : undefined,
+			callFunctionOn: adapter.callFunctionOn ? namespace.callFunctionOn : undefined,
+			awaitPromise: adapter.awaitPromise ? namespace.awaitPromise : undefined,
+			releaseObject: adapter.releaseObject ? namespace.releaseObject : undefined,
+			releaseObjectGroup: adapter.releaseObjectGroup ? namespace.releaseObjectGroup : undefined,
+		}
+      : adapter
     const description: ExecutionContextDescription = {
       id,
       uniqueId,
@@ -62,7 +220,7 @@ export class InspectorContextRegistry {
     }
     let disposed = false
     const record: InspectorContextRecord = {
-      ...adapter,
+      ...effectiveAdapter,
       id,
       uniqueId,
       description,
@@ -77,6 +235,7 @@ export class InspectorContextRegistry {
             this.objectGroups.delete(objectId)
           }
         }
+        localStore?.dispose()
       },
     }
     this.contexts.set(id, record)

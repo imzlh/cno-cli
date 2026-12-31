@@ -77,6 +77,11 @@ export class Serializer {
 		this.groups.delete(group);
 	}
 
+	clear(): void {
+		this.store.clear()
+		this.groups.clear()
+	}
+
 	private evictOldest(): void {
 		const oldest = this.store.keys().next().value;
 		if (oldest !== undefined) this.release(oldest);
