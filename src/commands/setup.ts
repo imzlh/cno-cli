@@ -117,7 +117,7 @@ function removeTree(path: string): void {
     fs.unlink(path);
 }
 
-function copyTree(src: string, dst: string): void {
+function copyUnmanagedTree(src: string, dst: string): void {
     const stat = lstatIfPresent(src);
     if (!stat) {
         ensureDirectorySync(dst, 0o755);
@@ -132,9 +132,9 @@ function copyTree(src: string, dst: string): void {
         const entry = fs.lstat(source);
         if (entry.isSymbolicLink) throw symlinkRefused(source);
         if (entry.isDirectory) {
-            copyTree(source, target);
+            copyUnmanagedTree(source, target);
         } else if (entry.isFile) {
-            fs.writeFile(target, fs.readFile(source));
+            if (!MANAGED_POLYFILL_FILE.test(name)) fs.writeFile(target, fs.readFile(source));
         } else {
             throw new Error(`Unsupported file in setup cache tree: ${source}`);
         }
@@ -290,6 +290,7 @@ function pruneStaleManagedFiles(
 }
 
 const POLYFILL_SOURCE = /[.]ts$/;
+const MANAGED_POLYFILL_FILE = /[.]ts(?:[.]jsc(?:[.]mt)?)?$/;
 const HTTP_SOURCE = /[.](?:ts|js|json)$/;
 const HTTP_SKIP_DIRS = new Set(['node_modules', '.git', 'dist', 'build']);
 
@@ -652,18 +653,10 @@ function publishRemoteInstall(cacheDir: string, revision: string, install: Remot
         original: names.filter(name => lstatIfPresent(join(cacheDir, name))),
     });
     try {
-        for (const name of names) copyTree(join(cacheDir, name), join(nextRoot, name));
+        for (const name of names) copyUnmanagedTree(join(cacheDir, name), join(nextRoot, name));
         for (const relativeSource of install.files) {
             const dst = join(nextRoot, relativeSource);
             commitFileTransaction(dst, new Uint8Array(fs.readFile(join(install.stageRoot, relativeSource))));
-            clearSourceBytecode(dst);
-        }
-        for (const name of names) {
-            const prefix = `${name}/`;
-            const files = install.files
-                .filter(path => path.startsWith(prefix))
-                .map(path => path.slice(prefix.length));
-            pruneStaleManagedFiles(join(nextRoot, name), files, POLYFILL_SOURCE);
         }
         writeNodePolyfillMarker(nextRoot, revision, install.files, install.digest);
 

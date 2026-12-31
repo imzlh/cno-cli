@@ -494,8 +494,14 @@ test('a successful remote refresh publishes every source, prunes stale bytecode,
     fs.writeFileSync(`${stale}.jsc.mt`, '// stale metadata');
     fs.writeFileSync(path.join(f.cacheDir, 'bun', 'stale.ts'), '// stale');
     fs.writeFileSync(path.join(f.cacheDir, 'utils', 'stale.ts.jsc'), '// stale bytecode');
+    fs.writeFileSync(path.join(f.cacheDir, 'node', 'fs', 'index.ts.jsc'), '// current bytecode');
+    fs.writeFileSync(path.join(f.cacheDir, 'node', 'fs', 'index.ts.jsc.mt'), '// current metadata');
     const unmanaged = path.join(f.cacheDir, 'node', 'keep.data');
     fs.writeFileSync(unmanaged, 'do not remove');
+    const unmanagedBytecode = path.join(f.cacheDir, 'utils', 'keep.ts.jsc.mt.extra');
+    fs.writeFileSync(unmanagedBytecode, 'not a managed bytecode suffix');
+    const emptyDirectory = path.join(f.cacheDir, 'bun', 'empty.ts');
+    fs.mkdirSync(emptyDirectory);
 
     await f.runSetup({ ...f.flags, 'polyfill-revision': REVISION_B });
     const requestsAfterRefresh = f.requests.length;
@@ -521,7 +527,11 @@ test('a successful remote refresh publishes every source, prunes stale bytecode,
     assert.equal(fs.existsSync(`${stale}.jsc.mt`), false);
     assert.equal(fs.existsSync(path.join(f.cacheDir, 'bun', 'stale.ts')), false);
     assert.equal(fs.existsSync(path.join(f.cacheDir, 'utils', 'stale.ts.jsc')), false);
+    assert.equal(fs.existsSync(path.join(f.cacheDir, 'node', 'fs', 'index.ts.jsc')), false);
+    assert.equal(fs.existsSync(path.join(f.cacheDir, 'node', 'fs', 'index.ts.jsc.mt')), false);
     assert.equal(fs.readFileSync(unmanaged, 'utf8'), 'do not remove');
+    assert.equal(fs.readFileSync(unmanagedBytecode, 'utf8'), 'not a managed bytecode suffix');
+    assert.equal(fs.statSync(emptyDirectory).isDirectory(), true);
     assertNoRemoteTransactionTrees(f.cacheDir);
 
     await f.ensureNodePolyfills(f.cacheDir);
