@@ -12,15 +12,16 @@ Deno.test('cts prefetch retains static occurrences and submits every resolution 
         payloadKind: PayloadKind.JavaScript, lang: 'ts',
     };
     const source = `
-        import { Shape } from './erased.ts';
+        import { Shape } from './third.js';
         type Alias = Shape;
-        export const required = () => require('./required.js');
+        export const required = () => require('./same.js');
         import { value as first } from './same.js';
-        export const dynamic = () => import('./dynamic.js');
+        export const dynamic = () => import('./same.js');
         import { value as second } from './same.js';
         export const later = () => require('./later.js');
         import { value as third } from './third.js';
-        export const ready = first + second + third;
+        import { value as fourth } from './third.js' with { type: 'text' };
+        export const ready = first + second + third + fourth;
     `;
     for (const mode of ['success', 'throw', 'reject'] as const) {
         const failure = new Error('first static resolution failure');
@@ -43,7 +44,7 @@ Deno.test('cts prefetch retains static occurrences and submits every resolution 
                     return Promise.reject(laterFailure);
                 }
                 return Promise.resolve({
-                    specPath: `prefetch-sync:child-${occurrence}`,
+                    specPath: `prefetch-sync:child-${occurrence ?? 0}`,
                     payloadKind: PayloadKind.JavaScript, lang: 'js',
                 });
             },
@@ -63,19 +64,21 @@ Deno.test('cts prefetch retains static occurrences and submits every resolution 
         try {
             if (mode === 'success') {
                 const namespace = await runtime.evaluate(entry);
-                strictEqual(namespace.ready, 12);
-                deepStrictEqual(loaded, [entry.specPath, 'prefetch-sync:child-2', 'prefetch-sync:child-4', 'prefetch-sync:child-6']);
+                strictEqual(namespace.ready, 13);
+                deepStrictEqual(loaded, [entry.specPath, 'prefetch-sync:child-2', 'prefetch-sync:child-4',
+                    'prefetch-sync:child-0', 'prefetch-sync:child-7']);
                 deepStrictEqual(runtime.graph.get(entry.specPath)?.edges.map(edge => [edge.request.ordinal, edge.deferred, edge.target?.specPath]), [
                     [0, true, undefined], [1, undefined, 'prefetch-sync:child-2'],
                     [2, true, undefined], [3, undefined, 'prefetch-sync:child-4'],
-                    [4, true, undefined], [5, undefined, 'prefetch-sync:child-6'],
+                    [4, true, undefined], [5, undefined, 'prefetch-sync:child-0'],
+                    [6, undefined, 'prefetch-sync:child-7'],
                 ]);
             } else {
                 await rejects(runtime.evaluate(entry), error => error === failure);
                 deepStrictEqual(loaded, [entry.specPath]);
                 if (mode === 'reject') deepStrictEqual(completed, [4, 2]);
             }
-            deepStrictEqual(resolved, [['./same.js', 2], ['./same.js', 4], ['./third.js', 6]]);
+            deepStrictEqual(resolved, [['./same.js', 2], ['./same.js', 4], ['./third.js', undefined], ['./third.js', 7]]);
         } finally {
             runtime.dispose();
         }
