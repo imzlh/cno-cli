@@ -21,6 +21,11 @@ for (const synchronous of [true, false]) {
         } else {
             await rejects(() => Deno.writeFile(file, Buffer.from('missing'), { create: false }), Deno.errors.NotFound);
         }
+        const exclusive = { create: false, createNew: true, append: true };
+        synchronous ? Deno.writeFileSync(file, Buffer.from('new'), exclusive)
+            : await Deno.writeFile(file, Buffer.from('new'), exclusive);
+        strictEqual(Deno.readTextFileSync(file), 'new');
+        Deno.removeSync(file);
 
         synchronous ? Deno.writeFileSync(fileUrl, Buffer.from('Hello'), { create: true })
             : await Deno.writeFile(fileUrl, Buffer.from('Hello'), { create: true });
@@ -88,6 +93,19 @@ Deno.test('deno fs upstream: writeFile and writeTextFile consume web streams', (
     await Deno.writeFile(bytesFile, byteStream);
     strictEqual(byteStream.locked, false);
     strictEqual(await Deno.readTextFile(bytesFile), 'hello stream');
+
+    for (const append of [false, true]) {
+        const exclusive = join(root, 'exclusive-' + append);
+        const stream = new ReadableStream<Uint8Array>({
+            pull(controller) {
+                Deno.writeTextFileSync(exclusive, 'foreign');
+                controller.enqueue(Buffer.from('new'));
+                controller.close();
+            },
+        }, { highWaterMark: 0 });
+        await Deno.writeFile(exclusive, stream, { create: false, createNew: true, append });
+        strictEqual(Deno.readTextFileSync(exclusive), append ? 'foreignnew' : 'neweign');
+    }
 
     const textFile = join(root, 'stream-text.txt');
     const textStream = new ReadableStream<string>({
