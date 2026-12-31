@@ -1,77 +1,55 @@
 import { strictEqual, deepStrictEqual, ok, rejects, throws } from 'node:assert';
 import { concatBytes } from '../_helpers/bytes.ts';
 
-// ============================================================================
-// Parity regression tests for pipeTo options, stream locking, async iteration,
-// WritableStream backpressure, Headers, Blob slicing and FormData multipart.
-//
-// Every expected value below was measured identically on node v24.18.0 and cno,
-// so a future divergence in either direction fails this file.
-// ============================================================================
-
-const source = (n: number, onCancel?: () => void) => {
-    let i = 0;
+function source(length: number, cancel?: (reason: unknown) => void) {
+    let index = 0;
     return new ReadableStream<Uint8Array>({
-        pull(ctl) {
-            if (i >= n) { ctl.close(); return; }
-            ctl.enqueue(new Uint8Array([65 + i]));
-            i++;
+        pull(controller) {
+            if (index === length) controller.close();
+            else controller.enqueue(Uint8Array.of(65 + index++));
         },
-        cancel() { onCancel?.(); },
-    });
-};
-const recorder = () => {
-    const log: string[] = [];
-    const ws = new WritableStream<Uint8Array>({
-        write(ch) { log.push('w:' + String.fromCharCode(ch[0]!)); },
-        close() { log.push('close'); },
-        abort(r) { log.push('abort:' + String((r as Error)?.message ?? r)); },
-    });
-    return { ws, log };
-};
-
-// --- pipeTo ------------------------------------------------------------------
-
-for (const preventAbort of [false, true]) {
-    Deno.test(`pipeTo: a pull error rejects (preventAbort=${preventAbort})`, async () => {
-        const { ws, log } = recorder();
-        let index = 0;
-        const reason = new Error('srcerr');
-        const rs = new ReadableStream<Uint8Array>({
-            pull(controller) {
-                if (index < (preventAbort ? 1 : 2)) controller.enqueue(new Uint8Array([65 + index++]));
-                else controller.error(reason);
-            },
-        });
-        await rejects(() => rs.pipeTo(ws, preventAbort ? { preventAbort } : undefined), error => error === reason);
-        strictEqual(log.some(entry => entry.startsWith('abort:')), !preventAbort);
+        cancel,
     });
 }
 
-Deno.test('pipeTo: an AbortSignal rejects with AbortError and aborts the sink', async () => {
-    const ac = new AbortController();
-    const { ws, log } = recorder();
-    let i = 0;
-    const rs = new ReadableStream<Uint8Array>({
-        async pull(ctl) {
-            await new Promise((r) => setTimeout(r, 30));
-            ctl.enqueue(new Uint8Array([48 + (i++ % 10)]));
-        },
+for (const preventAbort of [false, true]) {
+    Deno.test(`pipeTo: a pull error rejects (preventAbort=${preventAbort})`, async () => {
+        const reason = new Error('srcerr');
+        let index = 0;
+        let aborted: unknown;
+        const readable = new ReadableStream({
+            pull(controller) {
+                if (index < 2) controller.enqueue(index++);
+                else controller.error(reason);
+            },
+        });
+        const sink = new WritableStream({ abort(error) { aborted = error; } });
+        await rejects(readable.pipeTo(sink, preventAbort ? { preventAbort } : undefined), error => error === reason);
+        strictEqual(aborted, preventAbort ? undefined : reason);
     });
-    const p = rs.pipeTo(ws, { signal: ac.signal });
-    setTimeout(() => ac.abort(), 120);
-    await rejects(p, { name: 'AbortError' });
-    ok(log.some((x) => x.startsWith('w:')), 'some chunks should have been written first');
-    ok(log.some((x) => x.startsWith('abort')), 'sink must be aborted');
-});
+}
 
-Deno.test('pipeTo: a pre-aborted signal writes nothing', async () => {
-    const ac = new AbortController();
-    ac.abort();
-    const { ws, log } = recorder();
-    await rejects(source(3).pipeTo(ws, { signal: ac.signal }), { name: 'AbortError' });
-    ok(!log.some((x) => x.startsWith('w:')), 'nothing may be written');
-});
+for (const preAborted of [false, true]) {
+    Deno.test(`pipeTo: AbortSignal stops both ends (preAborted=${preAborted})`, async () => {
+        const controller = new AbortController();
+        const { signal } = controller;
+        const writes: number[] = [];
+        let aborted: unknown;
+        let cancelled: unknown;
+        const readable = source(3, reason => { cancelled = reason; });
+        const sink = new WritableStream<Uint8Array>({
+            write(chunk) { writes.push(chunk[0]); controller.abort(); },
+            abort(reason) { aborted = reason; },
+        });
+        if (preAborted) controller.abort();
+        await rejects(readable.pipeTo(sink, { signal }), error => error === signal.reason);
+        strictEqual(signal.reason.name, 'AbortError');
+        deepStrictEqual(writes, preAborted ? [] : [65]);
+        strictEqual(aborted, signal.reason);
+        strictEqual(cancelled, signal.reason);
+        ok(!readable.locked && !sink.locked);
+    });
+}
 
 Deno.test('pipeThrough: transform then flush, in that order', async () => {
     const order: string[] = [];
@@ -80,8 +58,7 @@ Deno.test('pipeThrough: transform then flush, in that order', async () => {
         flush(ctl) { order.push('flush'); ctl.enqueue(new Uint8Array([90])); },
     });
     const out: string[] = [];
-    const rd = source(3).pipeThrough(ts).getReader();
-    for (;;) { const x = await rd.read(); if (x.done) break; out.push(String.fromCharCode(x.value![0]!)); }
+    for await (const chunk of source(3).pipeThrough(ts)) out.push(String.fromCharCode(chunk[0]));
     strictEqual(order.join(','), 't,t,t,flush');
     strictEqual(out.join(''), 'ABCZ', 'flush output must come last');
 });
@@ -100,49 +77,28 @@ Deno.test('TransformStream: errors propagate in both directions', async () => {
     await rejects(() => w2.write(new Uint8Array([1])), /rcancel/);
 });
 
-// --- locking and async iteration --------------------------------------------
-
-Deno.test('for await: breaking mid-iteration releases the lock and cancels', async () => {
-    let cancelled = false;
-    const rs = source(10, () => { cancelled = true; });
-    const out: string[] = [];
-    for await (const ch of rs) {
-        out.push(String.fromCharCode(ch[0]!));
-        if (out.length === 3) break;
-    }
-    strictEqual(out.join(''), 'ABC');
-    strictEqual(rs.locked, false, 'break must release the lock');
-    strictEqual(cancelled, true, 'break must cancel the source');
-    const rd = rs.getReader();
-    rd.releaseLock();
-});
-
-Deno.test('for await: values({preventCancel:true}) leaves the source uncancelled', async () => {
-    let cancelled = false;
-    let i = 0;
-    const rs = new ReadableStream<Uint8Array>({
-        pull(ctl) { ctl.enqueue(new Uint8Array([65 + (i++ % 26)])); },
-        cancel() { cancelled = true; },
+for (const preventCancel of [false, true]) {
+    Deno.test(`for await: break releases the lock (preventCancel=${preventCancel})`, async () => {
+        let cancelled = false;
+        const readable = source(5, () => { cancelled = true; });
+        const out: number[] = [];
+        for await (const chunk of preventCancel ? readable.values({ preventCancel }) : readable) {
+            out.push(chunk[0]);
+            if (out.length === 3) break;
+        }
+        deepStrictEqual(out, [65, 66, 67]);
+        strictEqual(readable.locked, false);
+        strictEqual(cancelled, !preventCancel);
+        const remaining = await Array.fromAsync(readable, chunk => chunk[0]);
+        deepStrictEqual(remaining, preventCancel ? [68, 69] : []);
     });
-    const out: string[] = [];
-    for await (const ch of rs.values({ preventCancel: true })) {
-        out.push(String.fromCharCode(ch[0]!));
-        if (out.length === 2) break;
-    }
-    strictEqual(out.join(''), 'AB');
-    strictEqual(rs.locked, false, 'lock must still be released');
-    strictEqual(cancelled, false, 'preventCancel must suppress the cancel');
-});
+}
 
 Deno.test('for await: a second concurrent iteration throws TypeError', async () => {
-    const rs = source(3);
-    const first = (async () => {
-        const o: string[] = [];
-        for await (const ch of rs) o.push(String.fromCharCode(ch[0]!));
-        return o.join('');
-    })();
-    await rejects(async () => { for await (const _ of rs) { /* locked */ } }, TypeError);
-    strictEqual(await first, 'ABC');
+    const readable = source(3);
+    const first = Array.fromAsync(readable, chunk => chunk[0]);
+    await rejects(Array.fromAsync(readable), TypeError);
+    deepStrictEqual(await first, [65, 66, 67]);
 });
 
 Deno.test('ReadableStream: desiredSize goes negative past the highWaterMark', () => {
@@ -153,25 +109,30 @@ Deno.test('ReadableStream: desiredSize goes negative past the highWaterMark', ()
     deepStrictEqual(seen, [2, 1, 0, -1, -2]);
 });
 
-// --- WritableStream ----------------------------------------------------------
-
-Deno.test('WritableStream: backpressure drives desiredSize and ready', async () => {
-    let release!: () => void;
-    const gate = new Promise<void>((r) => { release = r; });
-    const ws = new WritableStream<Uint8Array>({ async write() { await gate; } }, { highWaterMark: 2 });
-    const w = ws.getWriter();
-    const seen = [w.desiredSize];
-    void w.write(new Uint8Array([1])); seen.push(w.desiredSize);
-    void w.write(new Uint8Array([2])); seen.push(w.desiredSize);
-    void w.write(new Uint8Array([3])); seen.push(w.desiredSize);
-    deepStrictEqual(seen, [2, 1, 0, -1], 'desiredSize must fall below zero when over the HWM');
-    let readyResolved = false;
-    const rp = w.ready.then(() => { readyResolved = true; });
-    await new Promise((r) => setTimeout(r, 30));
-    strictEqual(readyResolved, false, 'ready must stay pending while over the HWM');
-    release();
-    await rp.catch(() => { /* drained */ });
-    strictEqual(readyResolved, true, 'ready must resolve once drained');
+Deno.test({ name: 'WritableStream: backpressure drives desiredSize and ready', timeout: 3000 }, async () => {
+    const gates = Array.from({ length: 3 }, () => Promise.withResolvers<void>());
+    const writer = new WritableStream<number>({
+        write(index) { return gates[index].promise; },
+    }, { highWaterMark: 2 }).getWriter();
+    const sizes = [writer.desiredSize];
+    const writes = gates.map((_, index) => {
+        const write = writer.write(index);
+        sizes.push(writer.desiredSize);
+        return write;
+    });
+    deepStrictEqual(sizes, [2, 1, 0, -1]);
+    let ready = false;
+    const drained = writer.ready.then(() => { ready = true; });
+    gates[0].resolve();
+    await writes[0];
+    strictEqual(writer.desiredSize, 0);
+    strictEqual(ready, false, 'ready must stay pending at the highWaterMark');
+    gates[1].resolve();
+    await drained;
+    strictEqual(writer.desiredSize, 1);
+    gates[2].resolve();
+    await Promise.all(writes);
+    await writer.close();
 });
 
 Deno.test('WritableStream: a rejecting sink rejects write and closed', async () => {
@@ -182,23 +143,15 @@ Deno.test('WritableStream: a rejecting sink rejects write and closed', async () 
     await closed;
 });
 
-// --- Headers -----------------------------------------------------------------
-
-Deno.test('Headers: lookups are case-insensitive', () => {
-    const h = new Headers({ 'Content-Type': 'text/plain', 'X-Custom': 'v1' });
-    strictEqual(h.get('content-type'), 'text/plain');
-    strictEqual(h.get('CONTENT-TYPE'), 'text/plain');
-    strictEqual(h.get('Content-Type'), 'text/plain');
-    ok(h.has('x-CUSTOM'));
-});
-
-Deno.test('Headers: delete is case-insensitive', () => {
-    const h = new Headers({ a: '1', b: '2', c: '3' });
-    h.delete('B');
-    ok(!h.has('b'));
-    const seen: string[] = [];
-    h.forEach((v, k) => seen.push(`${k}=${v}`));
-    deepStrictEqual(seen, ['a=1', 'c=3']);
+Deno.test('Headers: lookups and delete are case-insensitive', () => {
+    const headers = new Headers({ 'Content-Type': 'text/plain', 'X-Custom': 'v1', Accept: '*/*' });
+    for (const key of ['content-type', 'CONTENT-TYPE', 'Content-Type']) strictEqual(headers.get(key), 'text/plain');
+    ok(headers.has('x-CUSTOM'));
+    headers.delete('X-CUSTOM');
+    ok(!headers.has('x-custom'));
+    const entries: string[] = [];
+    headers.forEach((value, key) => entries.push(`${key}=${value}`));
+    deepStrictEqual(entries, ['accept=*/*', 'content-type=text/plain']);
 });
 
 Deno.test('Headers: invalid names and values throw TypeError', () => {
@@ -216,8 +169,6 @@ Deno.test('Headers: values are trimmed and coerced to string', () => {
     strictEqual(h.get('x-sp'), 'padded', 'surrounding whitespace stripped');
     strictEqual(h.get('x-num'), '42');
 });
-
-// --- Blob / File -------------------------------------------------------------
 
 Deno.test('Blob: slice clamps negative and out-of-range indices', async () => {
     const b = new Blob(['ABCDEFGHIJ']);
@@ -266,8 +217,6 @@ Deno.test('Blob: nested blobs and mixed part types concatenate', async () => {
     deepStrictEqual(got, new Uint8Array([0x61, 0x69, 0x6e, 0x6e, 0x65, 0x72, 0x42, 0, 0]));
 });
 
-// --- FormData ----------------------------------------------------------------
-
 Deno.test('FormData: a File entry round-trips through Response as a File', async () => {
     const fd = new FormData();
     fd.append('name', 'Ada');
@@ -286,11 +235,15 @@ Deno.test('FormData: a File entry round-trips through Response as a File', async
 Deno.test('FormData: multipart names and filenames cannot inject part headers', async () => {
     const fd = new FormData();
     fd.append('field"\r\nX-Name: injected', new Blob(['payload']), 'file"\r\nX-File: injected.txt');
+    fd.append('cr\rlf\n', 'v');
     const raw = await new Response(fd).text();
+    ok(raw.includes('name="cr%0D%0Alf%0D%0A"'));
     ok(raw.includes('name="field%22%0D%0AX-Name: injected"'));
     ok(raw.includes('filename="file%22%0D%0AX-File: injected.txt"'));
     strictEqual(raw.includes('\r\nX-Name:'), false, 'field name must not create a header line');
     strictEqual(raw.includes('\r\nX-File:'), false, 'filename must not create a header line');
+    const headers = raw.split('\r\n\r\n', 1)[0].split('\r\n').slice(1);
+    deepStrictEqual(headers.map(line => line.split(':', 1)[0]), ['Content-Disposition', 'Content-Type']);
 });
 
 Deno.test('FormData: duplicate keys survive a multipart round-trip', async () => {
