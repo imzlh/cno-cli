@@ -1,320 +1,183 @@
 import { deepStrictEqual, strictEqual, ok, throws } from 'node:assert';
 import { withTimeout } from '../_helpers/timeout.ts';
 
-async function assertNoMessage(port: MessagePort, send: () => void, label: string): Promise<void> {
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    let listener: EventListener | undefined;
-    try {
-        await new Promise<void>((resolve, reject) => {
-            listener = (event) => reject(new Error(`${label}: received unexpected message ${String((event as MessageEvent).data)}`));
-            port.addEventListener('message', listener);
-            port.start();
-            timer = setTimeout(resolve, 100);
-            send();
-        });
-    } finally {
-        if (timer !== undefined) clearTimeout(timer);
-        if (listener) port.removeEventListener('message', listener);
-    }
+function receive(port: MessagePort, send: () => void): Promise<MessageEvent> {
+    const { promise, resolve } = Promise.withResolvers<MessageEvent>();
+    port.onmessage = resolve;
+    send();
+    return withTimeout(promise, 3000, 'MessagePort delivery');
 }
 
-// ============================================================================
-// MessageChannel / MessagePort
-// ============================================================================
-
-// --- 2. two-way messaging -------------------------------------------------
-
-Deno.test('MessageChannel: two-way messaging', async () => {
-    const { port1, port2 } = new MessageChannel();
-    const reply = withTimeout(new Promise<any>((resolve) => {
-        port1.onmessage = (ev) => resolve(ev.data);
-        port2.onmessage = (ev) => port2.postMessage({ echo: ev.data });
-        port1.postMessage('hi');
-    }), 3000, 'MessageChannel two-way reply');
-    try {
-        const r = await reply;
-        strictEqual(r.echo, 'hi');
-    } finally {
+function closeChannels(...channels: MessageChannel[]) {
+    for (const { port1, port2 } of channels) {
         port1.close();
         port2.close();
     }
-});
+}
 
-// --- 4. onmessage vs addEventListener both work ---------------------------
+async function checkMoved({ port1, port2 }: MessageChannel, moved: MessagePort) {
+    ok(moved instanceof MessagePort);
+    const first = await receive(port2, () => {
+        strictEqual(port1.postMessage('detached'), undefined);
+        moved.postMessage('active');
+    });
+    strictEqual(first.data, 'active');
+    const reply = await receive(moved, () => port2.postMessage('reply'));
+    strictEqual(reply.data, 'reply');
+}
 
-Deno.test('MessageChannel: onmessage and addEventListener both fire', async () => {
-    const { port1, port2 } = new MessageChannel();
-    let viaOn = 0, viaAdd = 0;
-    let onData: unknown;
-    let addData: unknown;
-    const both = new Promise<void>((resolve) => {
-        port2.onmessage = (event) => {
-            onData = event.data;
-            viaOn++;
-            if (viaOn === 1 && viaAdd === 1) resolve();
+Deno.test('MessageChannel: both listeners receive one request and a reply travels back', async () => {
+    const channel = new MessageChannel();
+    const { port1, port2 } = channel;
+    const assigned: MessageEvent[] = [];
+    const added: MessageEvent[] = [];
+    try {
+        port2.onmessage = event => {
+            assigned.push(event);
+            port2.postMessage({ echo: event.data });
         };
-        port2.addEventListener('message', (event) => {
-            addData = event.data;
-            viaAdd++;
-            if (viaOn === 1 && viaAdd === 1) resolve();
+        port2.addEventListener('message', event => added.push(event));
+        const reply = await receive(port1, () => port1.postMessage('hi'));
+        deepStrictEqual(reply.data, { echo: 'hi' });
+        strictEqual(assigned.length, 1);
+        strictEqual(added.length, 1);
+        strictEqual(added[0], assigned[0]);
+        port1.close();
+        strictEqual(port1.postMessage('closed'), undefined);
+    } finally {
+        closeChannels(channel);
+    }
+});
+
+Deno.test('MessageChannel: start flushes queued messages before subsequent posts', async () => {
+    const channel = new MessageChannel();
+    const { port1, port2 } = channel;
+    const seen: number[] = [];
+    const done = Promise.withResolvers<void>();
+    try {
+        port1.postMessage(1);
+        port1.postMessage(2);
+        port2.addEventListener('message', event => {
+            seen.push(event.data);
+            if (seen.length === 5) done.resolve();
         });
-    });
-    try {
-        port1.postMessage('x');
-        await withTimeout(both, 3000, 'MessageChannel message listeners');
-        strictEqual(viaOn, 1);
-        strictEqual(viaAdd, 1);
-        strictEqual(onData, 'x');
-        strictEqual(addData, 'x');
-    } finally {
-        port1.close();
-        port2.close();
-    }
-});
-
-// --- 5. close() detaches the port -----------------------------------------
-
-Deno.test('MessageChannel: postMessage on a closed port is a no-op', async () => {
-    const { port1, port2 } = new MessageChannel();
-    try {
-        port1.close();
-        strictEqual(port1.postMessage('b'), undefined);
-    } finally {
-        port1.close();
-        port2.close();
-    }
-});
-
-// --- 6. start() flushes queued messages -----------------------------------
-
-Deno.test('MessageChannel: start flushes queued messages', async () => {
-    const { port1, port2 } = new MessageChannel();
-    const got = withTimeout(new Promise<string>((resolve) => {
-        // post before onmessage is set; start() should still deliver
-        port1.postMessage('queued');
-        port2.onmessage = (ev) => resolve(ev.data);
         port2.start();
-    }), 3000, 'MessageChannel queued message');
-    try {
-        strictEqual(await got, 'queued');
+        for (const value of [3, 4, 5]) port1.postMessage(value);
+        await withTimeout(done.promise);
+        deepStrictEqual(seen, [1, 2, 3, 4, 5]);
     } finally {
-        port1.close();
-        port2.close();
+        closeChannels(channel);
     }
 });
 
-for (const options of [false, true]) {
-    Deno.test(`MessageChannel: ArrayBuffer transfer accepts ${options ? 'options object' : 'transfer list'}`, async () => {
-        const { port1, port2 } = new MessageChannel();
-        const ab = new Uint8Array([1, 2, 3]).buffer;
-        try {
-            const got = new Promise<{ buf: ArrayBuffer }>((resolve) => {
-                port2.onmessage = (ev) => resolve(ev.data);
+Deno.test('MessageChannel: postMessage clones shared views and detaches only transferred buffers', async () => {
+    const channel = new MessageChannel();
+    const { port1, port2 } = channel;
+    try {
+        const buffer = new ArrayBuffer(8);
+        const first = new Uint8Array(buffer, 0, 4);
+        const second = new Uint8Array(buffer, 2, 4);
+        first.set([1, 2, 3, 4]);
+        second.set([5, 6], 2);
+        const { data } = await receive(port2, () => port1.postMessage({ first, second }));
+        ok(data.first instanceof Uint8Array && data.second instanceof Uint8Array);
+        strictEqual(data.first.buffer, data.second.buffer);
+        ok(data.first.buffer !== buffer);
+        strictEqual(data.first.byteOffset, 0);
+        strictEqual(data.second.byteOffset, 2);
+        deepStrictEqual(data.second, Uint8Array.of(3, 4, 5, 6));
+        strictEqual(buffer.byteLength, 8);
+
+        for (const options of [false, true]) {
+            const source = Uint8Array.of(1, 2, 3).buffer;
+            const received = receive(port2, () => {
+                if (options) port1.postMessage({ source }, { transfer: [source] });
+                else port1.postMessage({ source }, [source]);
             });
-            if (options) port1.postMessage({ buf: ab }, { transfer: [ab] });
-            else port1.postMessage({ buf: ab }, [ab]);
-            const data = await got;
-            ok(data.buf instanceof ArrayBuffer);
-            deepStrictEqual(new Uint8Array(data.buf), new Uint8Array([1, 2, 3]));
-            strictEqual(ab.byteLength, 0);
-        } finally {
-            port1.close();
-            port2.close();
+            strictEqual(source.byteLength, 0);
+            const payload = (await received).data;
+            ok(payload.source instanceof ArrayBuffer);
+            deepStrictEqual(new Uint8Array(payload.source), Uint8Array.of(1, 2, 3));
         }
-    });
-}
-
-Deno.test('MessageChannel: transfer-only ArrayBuffer detaches without payload reference', async () => {
-    const { port1, port2 } = new MessageChannel();
-    const ab = new ArrayBuffer(4);
-    new Uint8Array(ab).set([1, 2, 3, 4]);
-    try {
-        const got = new Promise<any>((resolve) => {
-            port2.onmessage = (ev) => resolve(ev.data);
-        });
-        port1.postMessage({ tag: 'buffer-only' }, [ab]);
-        strictEqual(ab.byteLength, 0);
-        const data = await got;
-        strictEqual(data.tag, 'buffer-only');
-        strictEqual('buffer' in data, false);
+        const detached = receive(port2, () => port1.postMessage({ tag: 'buffer-only' }, [buffer]));
+        strictEqual(buffer.byteLength, 0);
+        deepStrictEqual((await detached).data, { tag: 'buffer-only' });
     } finally {
-        port1.close();
-        port2.close();
+        closeChannels(channel);
     }
 });
 
-Deno.test('MessageChannel: postMessage preserves shared backing buffer without transfer', async () => {
-    const { port1, port2 } = new MessageChannel();
-    const ab = new ArrayBuffer(8);
-    const a = new Uint8Array(ab, 0, 4);
-    const b = new Uint8Array(ab, 2, 4);
-    a.set([1, 2, 3, 4]);
-    b.set([5, 6], 2);
+Deno.test('structuredClone: self.structuredClone moves a port alongside copied data', async () => {
+    const channel = new MessageChannel();
+    const original = ['hello world'];
+    let moved: MessagePort | undefined;
     try {
-        const got = new Promise<any>((resolve) => {
-            port2.onmessage = (ev) => resolve(ev.data);
-        });
-        port1.postMessage({ a, b });
-        const data = await got;
-        ok(data.a instanceof Uint8Array);
-        ok(data.b instanceof Uint8Array);
-        strictEqual(data.a.buffer, data.b.buffer);
-        ok(data.a.buffer !== ab);
-        strictEqual(data.a.byteOffset, 0);
-        strictEqual(data.b.byteOffset, 2);
-        strictEqual(data.b[3], 6);
-        strictEqual(ab.byteLength, 8);
+        const cloned = self.structuredClone([original, channel.port1] as const, { transfer: [channel.port1] });
+        moved = cloned[1];
+        ok(cloned[0] !== original);
+        deepStrictEqual(cloned[0], original);
+        await checkMoved(channel, moved);
     } finally {
-        port1.close();
-        port2.close();
+        moved?.close();
+        closeChannels(channel);
     }
 });
 
-for (const [name, options, payload, detachedMessage] of [
-    ['transferring MessagePort moves the endpoint', false, 'hello', 'transferred source port must be detached'],
-    ['transfer options object can move MessagePort', true, 'from-options', 'source port must be detached after options transfer'],
-] as const) {
-    Deno.test(`MessageChannel: ${name}`, async () => {
+for (const mode of ['list', 'options', 'transfer only']) {
+    Deno.test('MessageChannel: transferred port moves once (' + mode + ')', async () => {
         const main = new MessageChannel();
         const extra = new MessageChannel();
-        let moved: MessagePort | null = null;
+        const payload = { port: extra.port1 };
+        const transfer = [extra.port1];
+        const invalid = { name: 'DataCloneError' };
+        let moved: MessagePort | undefined;
         try {
-            const got = new Promise<string>((resolve) => {
-                main.port2.onmessage = (ev) => {
-                    strictEqual(ev.ports.length, 1);
-                    strictEqual(ev.data.port, ev.ports[0]);
-                    moved = ev.data.port;
-                    ok(moved instanceof MessagePort);
-                    moved.onmessage = (message) => resolve(message.data);
-                    extra.port2.postMessage(payload);
-                };
-            });
-            if (options) main.port1.postMessage({ port: extra.port1 }, { transfer: [extra.port1] });
-            else {
-                throws(() => main.port1.postMessage({ port: extra.port1 }), 'MessagePort must be listed in transfer list');
-                throws(() => main.port1.postMessage({ port: extra.port1 }, [extra.port1, extra.port1]), 'duplicate transferred MessagePort must throw');
-                main.port1.postMessage({ port: extra.port1 }, [extra.port1]);
+            if (mode === 'list') {
+                throws(() => main.port1.postMessage(payload), invalid);
+                throws(() => main.port1.postMessage(payload, [extra.port1, extra.port1]), invalid);
             }
-            strictEqual(await got, payload);
-            await assertNoMessage(extra.port2, () => extra.port1.postMessage('after-transfer'), detachedMessage);
-            throws(() => main.port1.postMessage({ port: extra.port1 }, [extra.port1]), 'already transferred source port must not be transferable again');
+            const event = await receive(main.port2, () => {
+                if (mode === 'options') main.port1.postMessage(payload, { transfer });
+                else main.port1.postMessage(mode === 'list' ? payload : { tag: 'transfer-only' }, transfer);
+            });
+            moved = event.ports[0];
+            strictEqual(event.ports.length, 1);
+            if (mode === 'transfer only') deepStrictEqual(event.data, { tag: 'transfer-only' });
+            else strictEqual(event.data.port, moved);
+            await checkMoved(extra, moved);
+            throws(() => main.port1.postMessage(payload, transfer), invalid);
         } finally {
-            main.port1.close();
-            main.port2.close();
-            extra.port1.close();
-            extra.port2.close();
             moved?.close();
+            closeChannels(main, extra);
         }
     });
 }
 
-Deno.test('MessageChannel: transfer list MessagePort appears in event.ports without payload reference', async () => {
-    const main = new MessageChannel();
-    const extra = new MessageChannel();
-    let moved: MessagePort | null = null;
-    try {
-        const got = new Promise<string>((resolve) => {
-            main.port2.onmessage = (event) => {
-                strictEqual(event.data.tag, 'transfer-only');
-                strictEqual(event.ports.length, 1);
-                moved = event.ports[0];
-                ok(moved instanceof MessagePort);
-                moved.onmessage = (message) => resolve(message.data);
-                extra.port2.postMessage('from-other-end');
-            };
-        });
-        main.port1.postMessage({ tag: 'transfer-only' }, [extra.port1]);
-        strictEqual(
-            extra.port1.postMessage('after-transfer'),
-            undefined,
-            'transferred source port must ignore later messages',
-        );
-        strictEqual(await got, 'from-other-end');
-    } finally {
-        main.port1.close();
-        main.port2.close();
-        extra.port2.close();
-        moved?.close();
-    }
-});
-
-Deno.test('MessageChannel: transferring multiple MessagePorts preserves event.ports order', async () => {
+Deno.test('MessageChannel: queued transfers preserve event.ports order and peer identity', async () => {
     const main = new MessageChannel();
     const first = new MessageChannel();
     const second = new MessageChannel();
-    const moved: MessagePort[] = [];
+    const seen: MessageEvent[] = [];
+    const done = Promise.withResolvers<void>();
     try {
-        const got = new Promise<string[]>((resolve) => {
-            const replies: string[] = [];
-            main.port2.onmessage = (event) => {
-                strictEqual(event.ports.length, 2);
-                strictEqual(event.data.first, event.ports[0]);
-                strictEqual(event.data.second, event.ports[1]);
-                moved.push(event.ports[0], event.ports[1]);
-                event.ports[0].onmessage = (message) => {
-                    replies.push(message.data);
-                    if (replies.length === 2) resolve(replies);
-                };
-                event.ports[1].onmessage = (message) => {
-                    replies.push(message.data);
-                    if (replies.length === 2) resolve(replies);
-                };
-                first.port2.postMessage('first');
-                second.port2.postMessage('second');
-            };
-        });
+        main.port1.postMessage('before');
         main.port1.postMessage({ first: first.port1, second: second.port1 }, [first.port1, second.port1]);
-        deepStrictEqual((await got).sort(), ['first', 'second']);
-    } finally {
-        main.port1.close();
-        main.port2.close();
-        first.port2.close();
-        second.port2.close();
-        for (const port of moved) port.close();
-    }
-});
-
-Deno.test('MessageChannel: queued transfer keeps MessagePort in event.ports', async () => {
-    const main = new MessageChannel();
-    const extra = new MessageChannel();
-    let moved: MessagePort | null = null;
-    try {
-        main.port1.postMessage('queued-before-transfer');
-        main.port1.postMessage({ port: extra.port1 }, [extra.port1]);
-        const got = new Promise<string>((resolve) => {
-            main.port2.addEventListener('message', (event) => {
-                if (!event.ports.length) return;
-                moved = event.ports[0];
-                moved.onmessage = (message) => resolve(message.data);
-                extra.port2.postMessage('queued-port');
-            });
+        main.port2.addEventListener('message', event => {
+            seen.push(event);
+            if (seen.length === 2) done.resolve();
         });
-        strictEqual(await got, 'queued-port');
+        main.port2.start();
+        await withTimeout(done.promise);
+        strictEqual(seen[0].data, 'before');
+        strictEqual(seen[0].ports.length, 0);
+        const { data, ports } = seen[1];
+        strictEqual(ports.length, 2);
+        strictEqual(data.first, ports[0]);
+        strictEqual(data.second, ports[1]);
+        await checkMoved(first, ports[0]);
+        await checkMoved(second, ports[1]);
     } finally {
-        main.port1.close();
-        main.port2.close();
-        extra.port2.close();
-        moved?.close();
-    }
-});
-
-// --- 9. multiple messages are delivered in order -------------------------
-
-Deno.test('MessageChannel: messages delivered in order', async () => {
-    const { port1, port2 } = new MessageChannel();
-    const out: number[] = [];
-    const all = withTimeout(new Promise<void>((resolve) => {
-        port2.onmessage = (ev) => {
-            out.push(ev.data);
-            if (out.length === 5) resolve();
-        };
-        for (let i = 0; i < 5; i++) port1.postMessage(i);
-    }), 3000, 'MessageChannel ordered messages');
-    try {
-        await all;
-        deepStrictEqual(out, [0, 1, 2, 3, 4]);
-    } finally {
-        port1.close();
-        port2.close();
+        for (const event of seen) for (const port of event.ports) port.close();
+        closeChannels(main, first, second);
     }
 });

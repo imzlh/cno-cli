@@ -1,23 +1,6 @@
 import { deepStrictEqual, notStrictEqual, strictEqual, ok, throws } from 'node:assert';
 const engine = import.meta.use('engine');
 
-async function assertNoMessage(port: MessagePort, send: () => void, label: string): Promise<void> {
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    let listener: EventListener | undefined;
-    try {
-        await new Promise<void>((resolve, reject) => {
-            listener = (event) => reject(new Error(`${label}: received unexpected message ${String((event as MessageEvent).data)}`));
-            port.addEventListener('message', listener);
-            port.start();
-            timer = setTimeout(resolve, 100);
-            send();
-        });
-    } finally {
-        if (timer !== undefined) clearTimeout(timer);
-        if (listener) port.removeEventListener('message', listener);
-    }
-}
-
 // ============================================================================
 // basic: queueMicrotask / timers / structuredClone / atob / btoa
 // ============================================================================
@@ -496,15 +479,13 @@ Deno.test('structuredClone: transfer uses ArrayBuffer internal slots, not an ins
     strictEqual(cloned.source.byteLength, 4);
 });
 
-Deno.test('structuredClone: ArrayBuffer view is not transferable', () => {
-    const ab = new ArrayBuffer(4);
-    const view = new Uint8Array(ab);
-    throws(
-        () => structuredClone({ view }, { transfer: [view as unknown as Transferable] }),
-        { name: 'DataCloneError' },
-        'typed array views must not be accepted as transfer entries',
-    );
-    strictEqual(ab.byteLength, 4);
+Deno.test('structuredClone: invalid, duplicate and view entries fail before detaching any buffer', () => {
+    const buffer = new ArrayBuffer(4);
+    const view = new Uint8Array(buffer);
+    for (const transfer of [[buffer, buffer], [buffer, {}], [view]]) {
+        throws(() => structuredClone({ buffer, view }, { transfer: transfer as Transferable[] }), { name: 'DataCloneError' });
+        strictEqual(buffer.byteLength, 4);
+    }
 });
 
 Deno.test('structuredClone: SharedArrayBuffer is cloneable but not transferable', () => {
@@ -544,29 +525,6 @@ Deno.test('structuredClone: transfers shared buffers through Map keys, values an
     strictEqual(new Uint8Array(key)[0], 3);
     strictEqual(new Uint8Array(mapBuffer)[2], 5);
     strictEqual(ab.byteLength, 0);
-});
-
-Deno.test('structuredClone upstream: transfers MessagePort through self.structuredClone', async () => {
-    const original = ['hello world'];
-    const channel = new MessageChannel();
-    const [arrayCloned, portTransferred] = self.structuredClone(
-        [original, channel.port2] as [string[], MessagePort],
-        { transfer: [channel.port2] },
-    );
-
-    ok(arrayCloned !== original);
-    deepStrictEqual(arrayCloned, original);
-    ok(portTransferred instanceof MessagePort);
-    await assertNoMessage(channel.port1, () => channel.port2.postMessage('after-transfer'),
-        'a transferred source port must not deliver later messages');
-
-    const received = new Promise((resolve) => {
-        portTransferred.onmessage = (event) => resolve(event.data);
-    });
-    channel.port1.postMessage('1');
-    strictEqual(await received, '1');
-    channel.port1.close();
-    portTransferred.close();
 });
 
 Deno.test('structuredClone upstream: DataCloneError messages for invalid and detached transfer list entries', () => {
@@ -681,26 +639,6 @@ Deno.test('structuredClone: Error reads stack once and ignores message/cause acc
     strictEqual(Object.prototype.hasOwnProperty.call(cloned, 'stack'), true);
     strictEqual(cloned.stack, undefined);
     strictEqual(Object.prototype.hasOwnProperty.call(cloned, 'cause'), false);
-});
-
-Deno.test('structuredClone: duplicate transfer list throws before detach', () => {
-    const ab = new ArrayBuffer(4);
-    throws(
-        () => structuredClone({ ab }, { transfer: [ab, ab] }),
-        { name: 'DataCloneError' },
-        'duplicate transfer list entries must throw',
-    );
-    strictEqual(ab.byteLength, 4);
-});
-
-Deno.test('structuredClone: invalid transfer list entry throws before detach', () => {
-    const ab = new ArrayBuffer(4);
-    throws(
-        () => structuredClone({ ab }, { transfer: [ab, {} as Transferable] }),
-        { name: 'DataCloneError' },
-        'invalid transfer list entries must throw',
-    );
-    strictEqual(ab.byteLength, 4);
 });
 
 // --- 11. atob/btoa round-trip ---------------------------------------------
