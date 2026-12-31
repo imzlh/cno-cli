@@ -30,30 +30,35 @@ Deno.test('Body: buffered clones preserve metadata and consume independently in 
     }
 });
 
-Deno.test('Response: consumed bodies release the combined byte result', async () => {
+Deno.test('Body: consumed owners do not retain combined byte results', async () => {
     const engine = import.meta.use('engine');
     const timers = import.meta.use('timers');
     const tick = () => new Promise<void>(resolve => timers.setTimeout(resolve, 5));
-    async function consume(): Promise<{ response: Response; ref: WeakRef<Uint8Array> }> {
-        const response = new Response(new ReadableStream<Uint8Array>({
+    async function consume(asRequest: boolean): Promise<{ response: Response | Request; ref: WeakRef<Uint8Array> }> {
+        const body = new ReadableStream<Uint8Array>({
             start(controller) {
                 controller.enqueue(new Uint8Array(64 * 1024));
                 controller.enqueue(new Uint8Array(64 * 1024));
                 controller.close();
             },
-        }));
+        });
+        const init = { method: 'POST', body, duplex: 'half' };
+        const response = asRequest ? new Request('http://x/', init) : new Response(body);
         const bytes = await response.bytes();
         strictEqual(bytes.byteLength, 128 * 1024);
         return { response, ref: new WeakRef(bytes) };
     }
-    const { response, ref } = await consume();
+    const retained = await Promise.all([consume(false), consume(true)]);
     for (let index = 0; index < 6; index++) {
         await tick();
         engine.gc.run();
     }
     await tick();
-    strictEqual(ref.deref(), undefined);
-    strictEqual(response.bodyUsed, true);
+    for (const { response, ref } of retained) {
+        strictEqual(ref.deref(), undefined);
+        strictEqual(response.bodyUsed, true);
+        strictEqual(response.body!.locked, true);
+    }
 });
 
 Deno.test('Body: cloning a stream snapshots each subview before the first consumer can change it', async () => {
@@ -89,6 +94,12 @@ Deno.test('Body: stream consumption is shared while clone branches remain indepe
         } as RequestInit),
     ];
     for (const construct of constructors) {
+        const empty = construct(null);
+        for (const method of ['arrayBuffer', 'blob', 'bytes', 'formData', 'json', 'text'] as const) {
+            for (const receiver of [{}, undefined, null]) {
+                await rejects(Reflect.apply(empty[method], receiver, []), TypeError);
+            }
+        }
         for (const action of ['locked', 'read', 'cancel', 'closed', 'errored'] as const) {
             const stream = new ReadableStream<Uint8Array>({
                 start(controller) {
