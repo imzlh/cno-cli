@@ -1,7 +1,7 @@
 import type { NodeModulesMode, ResolvedImportEdge } from '../../cts/src/types';
 import {
     joinPaths, dirname, ensureDir, errMsg, fileUrlToPath, npmNameVersion, isWindows,
-    hardlinkOrCopyDirRecursive, matchLatestVersion, isValidNpmPackageName, npmDepTarget,
+    hardlinkOrCopyDirRecursive, matchLatestVersion, versionSatisfies, isValidNpmPackageName, npmDepTarget,
     yieldEventLoop, toPosixPath, relativePath, isOpaqueNpmDependencyRange, isMissingFileError,
 } from '../../cts/src/utils';
 import { err, ErrorKind } from '../../cts/src/errors';
@@ -248,12 +248,12 @@ function collectStoreGraph(
         if (!manifest) continue;
         for (const dep of collectDeclaredDeps(manifest)) {
             if (dep.optional && !includeOptional) continue;
-            const depDir = resolveStorePackage(storeRoot, dep.name, dep.range, pkg.storeDir, listings);
+            const depDir = resolveStorePackage(storeRoot, dep.name, dep.range, pkg.storeDir, listings, readManifest);
             if (!depDir) {
                 if (!dep.optional) missing.push(`${dep.name} (required by ${pkg.name}@${pkg.version})`);
                 continue;
             }
-            const cv = packageIdFromDir(storeRoot, depDir, dep.name);
+            const cv = packageIdFromDir(storeRoot, depDir, dep.name, readManifest);
             if (!cv) {
                 if (!dep.optional) missing.push(`${dep.name} (required by ${pkg.name}@${pkg.version})`);
                 continue;
@@ -448,6 +448,7 @@ export function resolveStorePackage(
     range: string,
     parentDir?: string,
     listings: StoreListings = new Map(),
+    readManifest = readPkgFresh,
 ): string | null {
     if (!isValidNpmPackageName(name)) return null;
     const dependency = npmDepTarget(name, range);
@@ -458,7 +459,7 @@ export function resolveStorePackage(
 
     if (parentDir) {
         const existing = readExistingDepTarget(parentDir, dependency.linkName);
-        if (existing && packageSatisfiesRange(existing, normalizedRange)) {
+        if (existing && packageSatisfiesRange(existing, normalizedRange, readManifest)) {
             return existing;
         }
     }
@@ -485,7 +486,7 @@ export function resolveStorePackage(
     // Alias symlink/dir: <store>/<name> — only when it satisfies the range.
     // The alias points at the last-written version, which may be unrelated.
     const alias = joinPaths(storeRoot, packageName);
-    if (pkgJsonExists(alias) && packageSatisfiesRange(alias, normalizedRange)) {
+    if (pkgJsonExists(alias) && packageSatisfiesRange(alias, normalizedRange, readManifest)) {
         try {
             return fs.realpath(alias);
         } catch {
@@ -533,22 +534,22 @@ function readExistingDepTarget(parentDir: string, depName: string): string | nul
     return null;
 }
 
-function packageSatisfiesRange(pkgDir: string, range: string): boolean {
-    const r = stripLeadingV(range.trim()) || '*';
+function packageSatisfiesRange(pkgDir: string, range: string, readManifest: typeof readPkgFresh): boolean {
     // github:/tarball pins are install-owned. Trust a linked package.json here;
     // resolveStorePackage never picks opaque deps via store alias/semver alone.
-    if (isOpaqueNpmDependencyRange(r)) return pkgJsonExists(pkgDir);
-    const pkg = readPkgFresh(pkgDir);
+    if (isOpaqueNpmDependencyRange(range)) return pkgJsonExists(pkgDir);
+    const pkg = readManifest(pkgDir);
     const ver = pkg?.version != null ? String(pkg.version) : null;
     if (!ver) return false;
-    if (isExactVersion(r)) return ver === r;
-    return matchLatestVersion([ver], r) === ver || ver === r;
+    if (isExactVersion(range)) return ver === range;
+    return versionSatisfies(ver, range);
 }
 
 function packageIdFromDir(
     storeRoot: string,
     depDir: string,
     fallbackName: string,
+    readManifest: typeof readPkgFresh,
 ): { name: string; version: string } | null {
     // Prefer store path identity — URL-tagged dirs keep `+u…` (package.json does not).
     const rel = relativePath(storeRoot, depDir);
@@ -560,7 +561,7 @@ function packageIdFromDir(
             if (isValidNpmPackageName(name) && isExactVersion(version)) return { name, version };
         }
     }
-    const pkg = readPkgFresh(depDir);
+    const pkg = readManifest(depDir);
     if (pkg?.name && pkg.version && isValidNpmPackageName(pkg.name) && isExactVersion(String(pkg.version))) {
         return { name: pkg.name, version: String(pkg.version) };
     }
