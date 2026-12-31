@@ -2,6 +2,15 @@
 
 ## Maintenance update (2026-12-31)
 
+- Linux SQPOLL now preserves blocking one-way FIFO opens and supports targeted
+  interruption through the fork's loop-thread `uv_fs_interrupt_open()`. The
+  request and its cancel command share one lifetime; only the original result
+  confirms completion. The direct watchdog test no longer skips on `UV_EBUSY`.
+  It verifies both directions, isolation, CQ saturation and retry, nonblocking
+  opens and callback-time request reuse. It passes 20 serial runs on Alpine
+  7.3.8-0-lts. Twelve native tests pass three times each, 109 Worker/FsFile/Bun
+  cases and 10 focused CI checks pass. CNO still selects the interruptible
+  POSIX pool; this does not change the general `uv_cancel()` contract.
 - POSIX pool workers now publish the interrupt target before releasing the
   dequeue lock. A failed queued cancellation can no longer race a missing
   active thread during Worker teardown. The Linux regression stops the worker
@@ -716,12 +725,12 @@ itself; keep unsupported boundaries explicit.
   the child reclaims its inherited reservation and the parent remains usable.
   Complete Linux realtime-signal exhaustion now has a native regression for
   same-path reader/writer teardown through the opposite-end FIFO fallback.
-  A watchdog-backed direct io_uring FIFO probe confirms the ring request state
-  but skips when this kernel's `SYNC_CANCEL` returns `UV_EBUSY`/`ENOENT`; it does
-  not establish direct ring cancellation. Signal-free cancellation after path
-  unlink/replacement, timed-out pathname fallback, glibc, macOS/BSD execution
-  and interruption of opens that remain on io_uring are still unverified
-  locally, so this is not yet a general cancellation guarantee. Release Linux
+  A watchdog-backed direct io_uring FIFO test now verifies same-ring targeted
+  interruption of both readers and writers on Linux/musl, including a busy
+  completion queue and reusing a request from its callback. Signal-free pool
+  cancellation after path unlink/replacement, timed-out pathname fallback,
+  glibc and macOS/BSD execution are still unverified locally, so this is not
+  yet a general cancellation guarantee. Release Linux
   CI now schedules this native group on x86_64 and
   arm64 glibc/musl targets when runtime tests are enabled; those remote results
   are pending. QEMU cross targets remain protocol-only.
