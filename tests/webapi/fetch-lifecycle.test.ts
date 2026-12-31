@@ -1,67 +1,54 @@
-import { rejects, strictEqual } from 'node:assert';
+import { deepStrictEqual, rejects, strictEqual } from 'node:assert';
+import { getEventListeners } from 'node:events';
+import { createServer } from 'node:http';
 import {
-    getFetchHook,
-    getFetchInterceptHook,
-    setFetchHook,
-    setFetchInterceptHook,
-    type InterceptResult,
+    getFetchHook, getFetchInterceptHook, setFetchHook, setFetchInterceptHook, type InterceptResult,
 } from '../../cno/src/utils/network-hooks.ts';
+import { performFetch, fetch as observedFetch } from '../../cno/src/webapi/fetch/perform.ts';
+import { Request as ObservedRequest } from '../../cno/src/webapi/fetch/request.ts';
+import { withServer } from '../_helpers/network.ts';
 
-/**
- * A rejected CDP interception happens before curl.perform() creates its
- * completion callback. It must still detach the request's abort listener.
- */
-Deno.test({ name: 'fetch cleanup: rejected interception detaches the request abort listener', timeout: 10000 }, async () => {
-    const proto = AbortSignal.prototype;
-    const originalAdd = proto.addEventListener;
-    const originalRemove = proto.removeEventListener;
-    let abortAdds = 0;
-    let abortRemoves = 0;
+const target = 'http://127.0.0.1:1/';
 
-    proto.addEventListener = function(...args: Parameters<typeof proto.addEventListener>): void {
-        if (args[0] === 'abort') abortAdds++;
-        Reflect.apply(originalAdd, this, args);
-    };
-    proto.removeEventListener = function(...args: Parameters<typeof proto.removeEventListener>): void {
-        if (args[0] === 'abort') abortRemoves++;
-        Reflect.apply(originalRemove, this, args);
-    };
-
-    // A small structural signal avoids counting Request.followSignal's source
-    // listener; only performFetch's derived signal uses the native prototype.
-    const source = {
-        aborted: false,
-        reason: undefined,
-        addEventListener() {},
-        removeEventListener() {},
-    } as unknown as AbortSignal;
+Deno.test('fetch cleanup: interceptor errors release the upload reader and abort listener', async () => {
+    const previous = getFetchInterceptHook();
     const failure = new Error('interceptor failed');
-    setFetchInterceptHook({ onRequest: async () => { throw failure; } });
     try {
-        await rejects(
-            fetch('http://127.0.0.1:1/', { signal: source }),
-            (error: unknown) => error === failure,
-        );
-        strictEqual(abortAdds, 1, 'fetch must register one derived abort listener');
-        strictEqual(abortRemoves, 1, 'fetch must remove the derived abort listener on interceptor failure');
+        for (const mode of ['throw', 'reject', 'getter']) {
+            let canceled: unknown;
+            const body = new ReadableStream<Uint8Array>({ cancel(reason) { canceled = reason; } });
+            const request = new ObservedRequest(target, { method: 'POST', body });
+            setFetchInterceptHook({
+                onRequest() {
+                    strictEqual(body.locked, true);
+                    strictEqual(getEventListeners(request.signal, 'abort').length, 1);
+                    if (mode === 'throw') throw failure;
+                    if (mode === 'reject') return Promise.reject(failure);
+                    return Promise.resolve({ get action(): 'fail' { throw failure; }, reason: 'blocked' });
+                },
+            });
+            await rejects(performFetch(request, new URL(target)), error => error === failure);
+            strictEqual(body.locked, false, mode);
+            strictEqual(canceled, failure, mode);
+            strictEqual(getEventListeners(request.signal, 'abort').length, 0, mode);
+        }
     } finally {
-        setFetchInterceptHook(null);
-        proto.addEventListener = originalAdd;
-        proto.removeEventListener = originalRemove;
+        setFetchInterceptHook(previous);
     }
 });
 
-Deno.test({ name: 'fetch abort: cancellation wins over a late intercepted result', timeout: 10000 }, async () => {
+Deno.test({ name: 'fetch: only continued interceptions reach the network and observers see the rewritten request', timeout: 10000 }, async () => {
     const previousFetchHook = getFetchHook();
     const previousInterceptHook = getFetchInterceptHook();
     try {
+        const events: string[] = [];
+        setFetchHook({
+            onRequest({ method, url, headers }) { events.push([method, url, headers.rewritten].join(' ')); },
+            onResponse({ url, requestHeaders }) { events.push([url, requestHeaders?.rewritten].join(' ')); },
+        });
+        const empty: InterceptResult = { action: 'fulfill', responseCode: 204, responseHeaders: [], body: new Uint8Array() };
         for (const lateResult of [
-            {
-                action: 'fulfill',
-                responseCode: 200,
-                responseHeaders: [],
-                body: new TextEncoder().encode('too late'),
-            },
+            empty,
             { action: 'continue' },
             { action: 'fail', reason: 'BlockedByClient' },
         ] satisfies InterceptResult[]) {
@@ -69,8 +56,6 @@ Deno.test({ name: 'fetch abort: cancellation wins over a late intercepted result
             const started = Promise.withResolvers<void>();
             const response = Promise.withResolvers<InterceptResult | null>();
             let cancelCalls = 0;
-            let transferStarted = 0;
-            setFetchHook({ onRequest() { transferStarted++; } });
             setFetchInterceptHook({
                 onRequest() {
                     started.resolve();
@@ -79,7 +64,7 @@ Deno.test({ name: 'fetch abort: cancellation wins over a late intercepted result
                 cancelRequest() { cancelCalls++; },
             });
 
-            const pending = fetch('http://127.0.0.1:1/', { signal: controller.signal });
+            const pending = observedFetch(target, { signal: controller.signal });
             await started.promise;
             const failure = new Error('cancel while interception is pending');
             controller.abort(failure);
@@ -88,8 +73,19 @@ Deno.test({ name: 'fetch abort: cancellation wins over a late intercepted result
 
             response.resolve(lateResult);
             await Promise.resolve();
-            strictEqual(transferStarted, 0, `late ${lateResult.action} must not start a transfer`);
         }
+        setFetchInterceptHook({ onRequest: async () => empty });
+        strictEqual((await observedFetch(target)).body, null);
+        deepStrictEqual(events, []);
+        const server = createServer((request, response) => {
+            response.end([request.method, request.url, request.headers.rewritten].join(' '));
+        });
+        await withServer(server, async port => {
+            const url = 'http://127.0.0.1:' + port + '/changed';
+            setFetchInterceptHook({ onRequest: async () => ({ action: 'continue', url, method: 'POST', headers: { rewritten: 'yes' } }) });
+            strictEqual(await (await observedFetch(target)).text(), 'POST /changed yes');
+            deepStrictEqual(events, ['POST ' + url + ' yes', url + ' yes']);
+        });
     } finally {
         setFetchHook(previousFetchHook);
         setFetchInterceptHook(previousInterceptHook);
@@ -99,26 +95,32 @@ Deno.test({ name: 'fetch abort: cancellation wins over a late intercepted result
 Deno.test('fetch abort: explicit null reason is preserved', async () => {
     const controller = new AbortController();
     controller.abort(null);
-    await rejects(fetch('http://127.0.0.1:1/', { signal: controller.signal }), (error: unknown) => error === null);
+    await rejects(fetch(target, { signal: controller.signal }), (error: unknown) => error === null);
 });
 
-Deno.test('fetch abort: signal reason wins on a reentrant fail result', async () => {
-    const controller = new AbortController();
-    const reason = new Error('abort after fail result');
-    const failResult: InterceptResult = {
-        get action() {
-            controller.abort(reason);
-            return 'fail';
-        },
-        reason: 'BlockedByClient',
-    };
-    const previousHook = getFetchInterceptHook();
+Deno.test('fetch abort: the signal wins when an interceptor aborts during settlement', async () => {
+    const previous = getFetchInterceptHook();
     try {
-        setFetchInterceptHook({
-            onRequest: async () => failResult,
-        });
-        await rejects(fetch('http://127.0.0.1:1/', { signal: controller.signal }), (error: unknown) => error === reason);
+        for (const field of ['action', 'reason', 'body', 'throw']) {
+            const controller = new AbortController();
+            const reason = new Error(field);
+            setFetchInterceptHook({
+                onRequest(): Promise<InterceptResult> {
+                    if (field === 'throw') {
+                        controller.abort(reason);
+                        throw new Error('hook failed after abort');
+                    }
+                    const result: InterceptResult = field === 'body'
+                        ? { action: 'fulfill', responseCode: 200, responseHeaders: [], body: new Uint8Array() }
+                        : { action: 'fail', reason: 'BlockedByClient' };
+                    const value = Reflect.get(result, field);
+                    Object.defineProperty(result, field, { get() { controller.abort(reason); return value; } });
+                    return Promise.resolve(result);
+                },
+            });
+            await rejects(fetch(target, { signal: controller.signal }), error => error === reason);
+        }
     } finally {
-        setFetchInterceptHook(previousHook);
+        setFetchInterceptHook(previous);
     }
 });
