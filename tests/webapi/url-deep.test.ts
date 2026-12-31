@@ -1,4 +1,4 @@
-import { deepStrictEqual, strictEqual, ok, throws } from 'node:assert';
+import { strictEqual, ok, throws } from 'node:assert';
 
 Deno.test('URL: parses http URL completely', () => {
     const u = new URL('http://user:pass@Example.com:8080/a/b/c?x=1&y=2#frag');
@@ -121,35 +121,6 @@ Deno.test('URL: setting hash normalizes leading #', () => {
     strictEqual(u.hash, '#frag');
     u.hash = '#other';
     strictEqual(u.hash, '#other');
-});
-
-Deno.test('URL: searchParams.has with value check', () => {
-    const sp = new URLSearchParams('a=1&b=2');
-    ok(sp.has('a'));
-    ok(sp.has('a', '1'));
-    ok(!sp.has('a', '2'));
-    ok(!sp.has('z'));
-});
-
-Deno.test('URL: searchParams.delete removes specific value', () => {
-    const sp = new URLSearchParams('a=1&a=2&a=3');
-    sp.delete('a', '2');
-    deepStrictEqual(sp.getAll('a'), ['1', '3']);
-});
-
-Deno.test('URL: searchParams.size reflects entry count', () => {
-    const sp = new URLSearchParams('a=1&b=2&a=3');
-    strictEqual(sp.size, 3);
-    sp.delete('a');
-    strictEqual(sp.size, 1);
-});
-
-Deno.test('URL: URLSearchParams from another instance clones', () => {
-    const sp1 = new URLSearchParams('a=1');
-    const sp2 = new URLSearchParams(sp1);
-    sp2.set('a', '99');
-    strictEqual(sp1.get('a'), '1', 'clone must be independent');
-    strictEqual(sp2.get('a'), '99');
 });
 
 Deno.test('URL.canParse validates URL strings', () => {

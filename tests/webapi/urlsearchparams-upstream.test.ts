@@ -87,7 +87,11 @@ Deno.test('webapi upstream: URLSearchParams operations use internal slots not ov
 
     new CustomSearchParams('foo=bar');
     new CustomSearchParams([['foo', 'bar']]);
-    new CustomSearchParams(new CustomSearchParams({ foo: 'bar' }));
+    const original = new CustomSearchParams({ foo: 'bar' });
+    const copy = new CustomSearchParams(original);
+    copy.set('foo', 'changed');
+    strictEqual(original.get('foo'), 'bar');
+    strictEqual(copy.get('foo'), 'changed');
     new CustomSearchParams().set('foo', 'bar');
     strictEqual(appendCalls, 0);
 
@@ -183,9 +187,18 @@ Deno.test('webapi upstream: URL searchParams object stays bound after search and
     strictEqual(params.get('raw'), ' ');
     strictEqual(url.search, '?raw=%20');
     url.search = '?first=x&x=y&x=x&last=x';
+    strictEqual(params.size, 4);
+    strictEqual(params.has('x'), true);
+    strictEqual(params.has('x', 'x'), true);
     strictEqual(params.has('x', 'last'), false);
+    strictEqual(params.has('missing'), false);
     params.delete('x', 'x');
+    strictEqual(params.size, 3);
     deepStrictEqual(params.getAll('x'), ['y']);
     params.set('x', 'z');
     strictEqual(url.search, '?first=x&x=z&last=x');
+    params.append('x', 'again');
+    params.delete('x');
+    strictEqual(params.size, 2);
+    strictEqual(url.search, '?first=x&last=x');
 });
