@@ -1,5 +1,4 @@
-import { PayloadKind } from '../cts/src/model/module';
-import type { ConfigOptions, FileKind } from '../cts/src/types';
+import type { ConfigOptions } from '../cts/src/types';
 import { resolveFile } from '../cts/src/utils/io';
 import { cwd, joinPaths, resolvePath } from '../cts/src/utils/path';
 import setArgs, { type Args } from '../cno/src/utils/args';
@@ -170,21 +169,7 @@ export async function openKernelRuntime(
             setCurrentInspector: value => { inspector = value; },
         });
         runtime.observeLinked(location => {
-            if (closed || !inspector?.scriptInitHook) return;
-            let fileKind: FileKind;
-            switch (location.payloadKind) {
-                case PayloadKind.JavaScript: fileKind = 'source'; break;
-                case PayloadKind.Json: fileKind = 'json'; break;
-                case PayloadKind.Wasm: fileKind = 'wasm'; break;
-                case PayloadKind.Text: fileKind = 'text'; break;
-                case PayloadKind.Bytes: fileKind = 'binary'; break;
-            }
-            inspector.scriptInitHook(location.specPath, {
-                specPath: location.specPath,
-                localPath: location.localPath ?? location.specPath,
-                fileKind,
-                lang: location.lang,
-            });
+            if (!closed) inspector?.scriptInitHook?.(location.specPath, location.localPath);
         });
         return {
             application,

@@ -2,7 +2,6 @@
 
 import { log } from '../../../cts/src/utils/log'
 import { errMsg } from '../../../cts/src/utils/misc'
-import type { ModuleInfo } from '../../../cts/src/types'
 import { CDPError, CdpErrorCode } from '../shared/errors'
 import type { ContextSelector } from '../shared/rpc-contract'
 import { type DebugChannelMain, native } from '../shared/native'
@@ -109,8 +108,7 @@ export class Inspector {
 	private everConnected = false
 	private disconnectError: Error | null = null
 
-	/** Script-init hook; run.ts wires this into runtime.addInitHook() after attach. */
-	scriptInitHook?: (specPath: string, info: ModuleInfo) => void
+	scriptInitHook?: Hooks['scriptInitHook']
 
 	constructor(opts: InspectorOptions) {
 		this.port = opts.port

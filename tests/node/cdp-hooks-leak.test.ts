@@ -164,9 +164,7 @@ Deno.test('hooks: script aliases retain source ownership and teardown clears own
         for (const [source, text] of [[first, 'first'], [second, 'second'], [replacement, 'replacement'], [unknown, 'unknown']]) {
             writeFileSync(source, text);
         }
-        const register = (specPath: string, localPath: string) => {
-            hooks.scriptInitHook(specPath, { specPath, localPath, fileKind: 'source' });
-        };
+        const register = hooks.scriptInitHook;
         try {
             const canonical = 'npm:pkg@1/entry.ts';
             register(canonical, first);
@@ -199,6 +197,10 @@ Deno.test('hooks: script aliases retain source ownership and teardown clears own
             strictEqual(emitted[0].scriptId, canonical);
             strictEqual(emitted[0].sourcePath, first);
             strictEqual(emitted[0].length, 5);
+            writeFileSync(unknown, 'α\r\nβ\n');
+            register(unknown);
+            strictEqual(emitted.at(-1)?.sourcePath, unknown);
+            strictEqual(emitted.at(-1)?.endLine, 2);
             const invalidId = 'npm:pkg@1/\ud800.ts';
             throws(() => register(invalidId, first), URIError);
             strictEqual(hooks.getScriptSource(invalidId), 'first');

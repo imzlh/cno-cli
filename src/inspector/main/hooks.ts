@@ -26,7 +26,6 @@ import {
 } from '../../../cno/src/utils/network-hooks'
 import { getMemoryFile } from '../../../cts/src/utils/memfs'
 import { toFileUrl } from '../../../cts/src/utils/path'
-import type { ModuleInfo } from '../../../cts/src/types'
 import { native } from '../shared/native'
 import { remapConsoleFrameDetailed, type SourceMapLookup } from '../shared/console-utils'
 import { isUserFile, normalizeScriptPath } from '../shared/user-files'
@@ -122,8 +121,8 @@ export class Hooks {
 	private readonly streamRegisteredAt = new Map<string, number>()
 	private consoleOriginals: Record<string, ConsoleMethod> | null = null
 
-	readonly scriptInitHook = (specPath: string, info: ModuleInfo): void => {
-		const sourcePath = info.localPath || specPath
+	readonly scriptInitHook = (specPath: string, localPath?: string): void => {
+		const sourcePath = localPath || specPath
 		const script: ScriptRecord = {
 			sourcePath,
 			normalizedSpecPath: normalizeScriptPath(specPath),
