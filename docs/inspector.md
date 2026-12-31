@@ -234,10 +234,12 @@ and report that realm's CDP executionContextId. Removing a binding, disconnectin
 or closing the inspector revokes callbacks without deleting application globals;
 saved functions from an earlier registration remain inert after reattachment.
 Explicit contexts without a native identity reject binding installation.
-Future native contexts receive unscoped bindings at the existing compile hook
-or first debug safepoint. Bytecode without either boundary and contexts created
-inside suppressed debugger hooks are not covered by a universal initialization
-guarantee; that requires a separate engine lifecycle change.
+CNO-created native contexts receive unscoped bindings before the Context is
+returned to the caller. The compile hook and first debug safepoint remain
+fallbacks for contexts created outside that CNO path. Contexts created directly
+through external QuickJS APIs, bytecode executed while QuickJS suppresses debug
+hooks, and other embedder-owned lifecycle paths are not covered by a universal
+initialization guarantee; that requires a separate engine lifecycle change.
 
 New contexts and scripts are announced at event-loop checkpoints and before
 pauses. The compile hook records native data only: it does not invoke JS from

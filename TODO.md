@@ -15,9 +15,11 @@
   metadata requires scope discussion before implementation.
 - Runtime bindings now preserve ID/name selectors, target native realms, report
   CDP Context IDs, and revoke saved callbacks on removal/disconnect/close.
-  Unscoped future Contexts install through compile hooks and debug safepoints;
-  a strict guarantee for precompiled code without either boundary still needs
-  an engine lifecycle hook and scope discussion. Runtime.queryObjects supports
+  CNO-created Contexts install unscoped bindings during TJS_NewAppInternal
+  before the Context is returned; compile hooks and debug safepoints remain
+  fallback paths for Contexts created elsewhere. Contexts created directly by
+  external QuickJS users still need a universal engine lifecycle hook, which
+  requires a separate scope discussion. Runtime.queryObjects supports
   deduplicated retained descendants, target-realm Arrays and application adapters;
   heap-wide native enumeration remains unavailable and needs a separate GC/API
   design discussion before implementation.
