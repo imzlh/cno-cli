@@ -1,7 +1,6 @@
 import { deepStrictEqual, ok, strictEqual, throws } from 'node:assert';
 import { Buffer } from 'node:buffer';
 import {
-    setCurlInitHook,
     setFetchHook,
     setFetchInterceptHook,
     type FetchInterceptInfo,
@@ -9,6 +8,9 @@ import {
 } from '../../cno/src/utils/network-hooks.ts';
 import { decodeUtf8, encodeUtf8 } from '../_helpers/bytes.ts';
 import { withTimeout } from '../_helpers/timeout.ts';
+
+type XMLHttpRequest = import('../../cno/src/webapi/fetch/xhr.ts').XMLHttpRequest;
+declare const XMLHttpRequest: typeof import('../../cno/src/webapi/fetch/xhr.ts').XMLHttpRequest;
 
 async function withIntercept(
     onRequest: (info: FetchInterceptInfo) => Promise<InterceptResult | null>,
@@ -36,6 +38,53 @@ function sendGet(url: string, responseType?: XMLHttpRequest['responseType']): XM
     return xhr;
 }
 
+Deno.test({ name: 'XMLHttpRequest: abort releases its interception without canceling fetch', timeout: 10000 }, async () => {
+    const started = Promise.withResolvers<string>();
+    const pendingFetch = Promise.withResolvers<InterceptResult>();
+    const pendingXHR = Promise.withResolvers<InterceptResult>();
+    const canceled: string[] = [];
+    let xhrId = '';
+    setFetchInterceptHook({
+        onRequest({ requestId, resourceType }) {
+            if (resourceType === 'Fetch') {
+                started.resolve(requestId);
+                return pendingFetch.promise;
+            }
+            xhrId = requestId;
+            return pendingXHR.promise;
+        },
+        cancelRequest(id) { canceled.push(id); },
+    });
+    try {
+        const pending = fetch('http://xhr.test/fetch');
+        const fetchId = await started.promise;
+        const xhr = new XMLHttpRequest();
+        const events: string[] = [];
+        for (const type of ['abort', 'load', 'error', 'loadend']) xhr.addEventListener(type, () => events.push(type));
+        xhr.open('GET', 'http://xhr.test/slow');
+        xhr.abort();
+        strictEqual(xhr.readyState, xhr.OPENED);
+        deepStrictEqual(events, []);
+        xhr.send();
+        throws(() => { xhr.responseType = 'json'; }, /InvalidStateError/);
+        throws(() => xhr.send(), { name: 'InvalidStateError' });
+        throws(() => xhr.setRequestHeader('x-late', 'value'), { name: 'InvalidStateError' });
+        setFetchInterceptHook(null);
+        xhr.abort();
+        xhr.abort();
+        const result: InterceptResult = { action: 'fulfill', responseCode: 200, responseHeaders: [], body: encodeUtf8('late') };
+        pendingXHR.resolve(result);
+        pendingFetch.resolve(result);
+        strictEqual(await (await pending).text(), 'late');
+        ok(xhrId && fetchId !== xhrId);
+        deepStrictEqual(canceled, [xhrId]);
+        strictEqual(xhr.readyState, xhr.UNSENT);
+        deepStrictEqual(events, ['abort', 'loadend']);
+    } finally {
+        setFetchInterceptHook(null);
+    }
+});
+
 Deno.test({ name: 'XMLHttpRequest: GET text response exposes state headers and body', timeout: 10000 }, async () => {
     await withIntercept(async (info) => {
         strictEqual(info.method, 'GET');
@@ -60,10 +109,7 @@ Deno.test({ name: 'XMLHttpRequest: GET text response exposes state headers and b
         strictEqual(xhr.response, 'hello-xhr');
         strictEqual(xhr.getResponseHeader('X-Test-Header'), 'yes');
         ok(xhr.getAllResponseHeaders().toLowerCase().includes('x-test-header'));
-        ok(states.includes(XMLHttpRequest.OPENED));
-        ok(states.includes(XMLHttpRequest.HEADERS_RECEIVED));
-        ok(states.includes(XMLHttpRequest.LOADING));
-        strictEqual(states.at(-1), XMLHttpRequest.DONE);
+        deepStrictEqual(states, [xhr.OPENED, xhr.HEADERS_RECEIVED, xhr.LOADING, xhr.DONE]);
     });
 });
 
@@ -74,21 +120,26 @@ Deno.test({ name: 'XMLHttpRequest: POST sends body and request headers', timeout
         responseHeaders: [['content-type', 'application/json']],
         body: encodeUtf8(JSON.stringify({
             method: info.method,
-            header: info.headers['x-from-xhr'],
+            headers: info.headers,
             body: decodeUtf8(info.postData ?? new Uint8Array(0)),
         })),
     }), async (origin) => {
         const xhr = new XMLHttpRequest();
         xhr.responseType = 'json';
         xhr.open('POST', `${origin}/echo`);
-        xhr.setRequestHeader('x-from-xhr', 'present');
+        xhr.setRequestHeader('X-From-XHR', 'first');
+        xhr.setRequestHeader('x-from-xhr', 'second');
+        xhr.setRequestHeader('Cookie', 'a=1');
+        xhr.setRequestHeader('COOKIE', 'b=2');
+        xhr.setRequestHeader('constructor', 'literal');
         xhr.send('payload');
         await waitForLoadEnd(xhr);
 
         strictEqual(xhr.status, 200);
-        strictEqual(xhr.response.method, 'POST');
-        strictEqual(xhr.response.header, 'present');
-        strictEqual(xhr.response.body, 'payload');
+        deepStrictEqual(xhr.response, {
+            method: 'POST', body: 'payload',
+            headers: { 'x-from-xhr': 'first, second', cookie: 'a=1; b=2', constructor: 'literal' },
+        });
     });
 });
 
@@ -171,88 +222,79 @@ Deno.test({ name: 'XMLHttpRequest upstream: overrideMimeType controls text decod
     });
 });
 
-Deno.test({ name: 'XMLHttpRequest upstream: responseType cannot change while loading', timeout: 10000 }, async () => {
-    let release!: (result: InterceptResult) => void;
-    setFetchInterceptHook({
-        onRequest: () => new Promise<InterceptResult>((resolve) => { release = resolve; }),
-    });
-    try {
-        const xhr = new XMLHttpRequest();
-        xhr.open('GET', 'http://xhr.test/pending');
-        xhr.send();
-        throws(() => { xhr.responseType = 'json'; }, /InvalidStateError/);
-        throws(() => xhr.send(), { name: 'InvalidStateError' });
-        throws(() => xhr.setRequestHeader('x-late', 'value'), { name: 'InvalidStateError' });
-        release({
-            action: 'fulfill',
-            responseCode: 200,
-            responseHeaders: [['content-type', 'text/plain']],
-            body: encodeUtf8('done'),
-        });
-        await waitForLoadEnd(xhr);
-    } finally {
-        setFetchInterceptHook(null);
-    }
-});
-
 Deno.test({ name: 'XMLHttpRequest: reopening isolates local, intercepted and native requests', timeout: 10000 }, async () => {
-    for (const local of [true, false]) {
+    for (const mode of ['local', 'pending', 'reentrant']) {
         const xhr = new XMLHttpRequest();
         const loads: string[] = [];
-        let fulfill!: (result: InterceptResult) => void;
-        let transfers = 0;
-        setFetchInterceptHook(local ? null : {
-            onRequest: () => new Promise<InterceptResult>(resolve => { fulfill = resolve; }),
+        const pending = Promise.withResolvers<InterceptResult>();
+        const canceled: string[] = [];
+        let requestId = '';
+        setFetchInterceptHook({
+            get onRequest() {
+                if (mode === 'reentrant') xhr.open('GET', 'data:text/plain,new');
+                return (info: FetchInterceptInfo) => {
+                    requestId = info.requestId;
+                    return pending.promise;
+                };
+            },
+            cancelRequest(id) { canceled.push(id); },
         });
-        setFetchHook({ onRequest() { transfers++; } });
         try {
             xhr.onload = () => loads.push(xhr.responseText);
-            xhr.open('GET', local ? 'data:text/plain,old' : 'http://xhr.test/pending');
+            xhr.open('GET', mode === 'local' ? 'data:text/plain,old' : 'http://xhr.test/pending');
             xhr.send();
-            xhr.open('GET', 'data:text/plain,new');
+            if (mode !== 'reentrant') xhr.open('GET', 'data:text/plain,new');
             const done = waitForLoadEnd(xhr);
             xhr.send();
-            if (!local) fulfill({ action: 'continue' });
+            pending.resolve({ action: 'continue' });
+            strictEqual(Boolean(requestId), mode === 'pending');
+            deepStrictEqual(canceled, mode === 'pending' ? [requestId] : []);
             await done;
             deepStrictEqual(loads, ['new']);
             strictEqual(xhr.responseURL, 'data:text/plain,new');
-            strictEqual(transfers, 0);
         } finally {
             setFetchInterceptHook(null);
-            setFetchHook(null);
         }
     }
 
+    const { XMLHttpRequest: ObservedXHR } = await import('../../cno/src/webapi/fetch/xhr.ts');
     const sockets = new Set<import('node:net').Socket>();
     const { createServer } = await import('node:net');
-    let received!: () => void;
-    const started = new Promise<void>(resolve => { received = resolve; });
+    const started = Promise.withResolvers<void>();
     const server = createServer(socket => {
         sockets.add(socket);
         socket.on('error', () => {});
         socket.once('close', () => sockets.delete(socket));
-        socket.once('data', received);
+        socket.once('data', () => started.resolve());
     });
     await new Promise<void>((resolve, reject) => {
         server.once('error', reject);
         server.listen(0, '127.0.0.1', resolve);
     });
-    const xhr = new XMLHttpRequest();
+    const xhr = new ObservedXHR();
+    const announced: string[] = [];
+    const finished: Array<[string, boolean]> = [];
+    setFetchHook({
+        onRequest(info) { announced.push(info.requestId); },
+        onFinished(info) { finished.push([info.requestId, info.success]); },
+    });
     try {
         const loads: string[] = [];
         xhr.onload = () => loads.push(xhr.responseText);
         xhr.open('GET', `http://127.0.0.1:${(server.address() as { port: number }).port}/old`);
         xhr.send();
-        await withTimeout(started, 2000, 'XHR native request');
+        await withTimeout(started.promise, 2000, 'XHR native request');
         const closed = Promise.all([...sockets].map(socket => new Promise<void>(resolve => socket.once('close', resolve))));
         xhr.open('GET', 'data:text/plain,new');
         const done = waitForLoadEnd(xhr);
         xhr.send();
         await withTimeout(Promise.all([done, closed]), 2000, 'XHR native cancellation');
         deepStrictEqual(loads, ['new']);
-        strictEqual(xhr.responseText, 'new');
+        strictEqual(announced.length, 1);
+        deepStrictEqual(finished, [[announced[0], false]]);
     } finally {
         xhr.abort();
+        setFetchHook(null);
         for (const socket of sockets) socket.destroy();
         await new Promise<void>(resolve => server.close(() => resolve()));
     }
@@ -344,13 +386,9 @@ Deno.test({ name: 'XMLHttpRequest: reentrant events preserve the replacement req
     }
 });
 
-Deno.test('XMLHttpRequest: setRequestHeader requires an opened request', () => {
-    const xhr = new XMLHttpRequest();
-    throws(() => xhr.setRequestHeader('x-test', 'value'), { name: 'InvalidStateError' });
-});
-
 Deno.test('XMLHttpRequest: validates method and responseType synchronously', () => {
     const xhr = new XMLHttpRequest();
+    throws(() => xhr.setRequestHeader('x-test', 'value'), { name: 'InvalidStateError' });
     throws(() => xhr.open('', 'http://xhr.test/'), /SyntaxError/);
     throws(() => xhr.open('bad method', 'http://xhr.test/'), /SyntaxError/);
     throws(() => xhr.open('TRACE', 'http://xhr.test/'), /SecurityError/);
@@ -358,42 +396,8 @@ Deno.test('XMLHttpRequest: validates method and responseType synchronously', () 
     strictEqual(xhr.responseType, '');
     xhr.responseType = 'json';
     strictEqual(xhr.responseType, 'json');
-    throws(() => { xhr.responseType = 'bad' as XMLHttpRequestResponseType; }, TypeError);
-});
-
-Deno.test({ name: 'XMLHttpRequest: abort emits abort and loadend without load', timeout: 10000 }, async () => {
-    let fulfill!: (result: InterceptResult) => void;
-    setFetchInterceptHook({
-        onRequest: () => new Promise<InterceptResult>((resolve) => { fulfill = resolve; }),
-    });
-    try {
-        const xhr = new XMLHttpRequest();
-        let aborts = 0;
-        let loads = 0;
-        let loadends = 0;
-        xhr.onabort = () => { aborts++; };
-        xhr.onload = () => { loads++; };
-        xhr.onloadend = () => { loadends++; };
-        xhr.open('GET', 'http://xhr.test/slow');
-        xhr.abort();
-        strictEqual(xhr.readyState, xhr.OPENED);
-        strictEqual(aborts, 0);
-        strictEqual(loadends, 0);
-        xhr.send();
-        xhr.abort();
-        fulfill({
-            action: 'fulfill',
-            responseCode: 200,
-            responseHeaders: [['content-type', 'text/plain']],
-            body: encodeUtf8('late'),
-        });
-        await new Promise((resolve) => setTimeout(resolve, 20));
-
-        strictEqual(xhr.readyState, XMLHttpRequest.UNSENT);
-        strictEqual(aborts, 1);
-        strictEqual(loads, 0);
-        strictEqual(loadends, 1);
-    } finally {
-        setFetchInterceptHook(null);
-    }
+    throws(() => { xhr.responseType = 'bad' as XMLHttpRequest['responseType']; }, TypeError);
+    xhr.open('POST', 'http://xhr.test/');
+    throws(() => xhr.setRequestHeader('bad name', 'x'), TypeError);
+    throws(() => xhr.setRequestHeader('X-Test', 'a\r\nb'), TypeError);
 });
