@@ -157,15 +157,18 @@ them to the default CNO context.
 
 The application domain handler also executes on the main thread. `emit()` sends
 an event only to the current DevTools connection, and `InspectorSession.isCurrent()`
-must be checked before retaining asynchronous work. Built-in CDP domains cannot
-be replaced by application registrations.
+must be checked before retaining asynchronous work. An application can extend a
+built-in domain such as `Runtime`; CNO keeps the built-in lifecycle and object
+release handling around the application command where required, while the
+application command supplies the page-specific behavior.
 
 For non-primitive values from another QuickJS `JSContext`, implement
 `remoteObject` and `resolveObject` in the registration. Add `getProperties`,
 `callFunctionOn`, `awaitPromise`, and release callbacks when the page exposes
-those operations.
-CNO does not serialize cross-context objects through the main context's object
-store.
+those operations. If these object callbacks are omitted, CNO supplies a
+context-local, namespaced object store that keeps values out of the main
+context's object ID space. Application-owned Domain handlers still need to
+validate any context selectors in their own command parameters.
 
 ## Task Re-entry
 
