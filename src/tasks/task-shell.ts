@@ -36,13 +36,26 @@ function isUnsupportedBare(ch: string): boolean {
     return ch === '`' || ch === '*' || ch === '?' || ch === '[' || ch === '<';
 }
 
-type TaskToken =
-    | { kind: 'word'; word: Word }
-    | { kind: 'op'; op: TaskOperator | '|' | RedirectOp }
-    | { kind: 'newline' };
+/** Return null for unsupported syntax so the caller can use the platform shell. */
+export function parseTaskScript(script: string): TaskPipeline[] | null {
+    const pipelines: TaskPipeline[] = [];
+    let commands: TaskCommand[] = [];
+    let current: TaskCommand = { words: [] };
+    let pendingRedirect: RedirectOp | null = null;
+    let previousOperator: TaskOperator | '|' | RedirectOp | undefined;
 
-function lex(script: string): TaskToken[] | null {
-    const tokens: TaskToken[] = [];
+    const endCommand = (): boolean => {
+        if (pendingRedirect || !current.words.length && !current.redirect) return false;
+        commands.push(current);
+        current = { words: [] };
+        return true;
+    };
+    const endPipeline = (op?: TaskOperator): boolean => {
+        if (!endCommand()) return false;
+        pipelines.push(op ? { commands, op } : { commands });
+        commands = [];
+        return true;
+    };
 
     let parts: WordPart[] = [];
     let quoted = false;
@@ -56,16 +69,30 @@ function lex(script: string): TaskToken[] | null {
             lit = '';
         }
     };
-    const endWord = () => {
+    const endWord = (): boolean => {
         pushLit();
-        if (started) tokens.push({ kind: 'word', word: { parts, quoted } });
+        if (started) {
+            previousOperator = undefined;
+            const word = { parts, quoted };
+            if (pendingRedirect) {
+                if (current.redirect) return false;
+                current.redirect = { op: pendingRedirect, target: word };
+                pendingRedirect = null;
+            } else current.words.push(word);
+        }
         parts = [];
         quoted = false;
         started = false;
+        return true;
     };
-    const pushOp = (op: TaskOperator | '|' | RedirectOp) => {
-        endWord();
-        tokens.push({ kind: 'op', op });
+    const pushOp = (op: TaskOperator | '|' | RedirectOp): boolean => {
+        if (!endWord() || previousOperator) return false;
+        previousOperator = op;
+        if (op === '>' || op === '>>') {
+            pendingRedirect = op;
+            return true;
+        }
+        return op === '|' ? endCommand() : endPipeline(op);
     };
 
     let i = 0;
@@ -120,18 +147,26 @@ function lex(script: string): TaskToken[] | null {
 
             if (ch === '\n' || ch === '\r') {
                 if (ch === '\r' && script.charAt(i + 1) !== '\n') return null;
-                endWord();
-                tokens.push({ kind: 'newline' });
+                if (!endWord() || pendingRedirect) return null;
+                if (current.words.length || current.redirect) {
+                    if (!endPipeline(';')) return null;
+                    previousOperator = ';';
+                }
                 i += ch === '\r' ? 2 : 1;
                 continue;
             }
 
             const two = script.slice(i, i + 2);
-            if (two === '&&' || two === '||') { pushOp(two); i += 2; continue; }
-            if (two === '>>') { pushOp('>>'); i += 2; continue; }
-            if (ch === ';') { pushOp(';'); i++; continue; }
-            if (ch === '|') { pushOp('|'); i++; continue; }
-            if (ch === '>') { pushOp('>'); i++; continue; }
+            if (two === '&&' || two === '||' || two === '>>') {
+                if (!pushOp(two)) return null;
+                i += 2;
+                continue;
+            }
+            if (ch === ';' || ch === '|' || ch === '>') {
+                if (!pushOp(ch)) return null;
+                i++;
+                continue;
+            }
             // Lone `&` is a background job — outside the subset.
             if (ch === '&') return null;
 
@@ -140,7 +175,7 @@ function lex(script: string): TaskToken[] | null {
             if (ch === '~' && !started) return null;
 
             if (ch === ' ' || ch === '\t') {
-                endWord();
+                if (!endWord()) return null;
                 i++;
                 continue;
             }
@@ -151,8 +186,12 @@ function lex(script: string): TaskToken[] | null {
         i++;
     }
     if (quote !== null) return null;
-    endWord();
-    return tokens;
+    if (!endWord() || pendingRedirect) return null;
+    if (current.words.length || current.redirect) {
+        if (!endPipeline()) return null;
+    } else if (commands.length || previousOperator !== ';') return null;
+    delete pipelines[pipelines.length - 1]!.op;
+    return pipelines;
 }
 
 /** undefined preserves a literal '$'; null requests platform-shell fallback. */
@@ -164,70 +203,6 @@ function readVar(script: string, i: number): { name: string; next: number } | un
     let j = i + 1;
     while (j < script.length && VAR_CHAR.test(script.charAt(j))) j++;
     return { name: script.slice(i + 1, j), next: j };
-}
-
-/** Return null for unsupported syntax so the caller can use the platform shell. */
-export function parseTaskScript(script: string): TaskPipeline[] | null {
-    const tokens = lex(script);
-    if (!tokens) return null;
-
-    const pipelines: TaskPipeline[] = [];
-    let commands: TaskCommand[] = [];
-    let current: TaskCommand = { words: [] };
-    let pendingRedirect: RedirectOp | null = null;
-
-    const endCommand = (): boolean => {
-        if (pendingRedirect) return false;
-        if (!current.words.length && !current.redirect) return false;
-        commands.push(current);
-        current = { words: [] };
-        return true;
-    };
-    const endPipeline = (op?: TaskOperator): boolean => {
-        if (!endCommand()) return false;
-        pipelines.push(op ? { commands, op } : { commands });
-        commands = [];
-        return true;
-    };
-
-    let previousOperator: TaskOperator | '|' | RedirectOp | undefined;
-    for (const token of tokens) {
-        if (token.kind === 'newline') {
-            if (pendingRedirect) return null;
-            if (current.words.length || current.redirect) {
-                if (!endPipeline(';')) return null;
-                previousOperator = ';';
-            }
-            continue;
-        }
-        if (token.kind === 'op') {
-            // Two operators in a row (`a && && b`) are outside the subset.
-            if (previousOperator) return null;
-            previousOperator = token.op;
-            if (token.op === '>' || token.op === '>>') {
-                pendingRedirect = token.op;
-            } else if (token.op === '|') {
-                if (!endCommand()) return null;
-            } else if (!endPipeline(token.op)) return null;
-            continue;
-        }
-        previousOperator = undefined;
-        const word = token.word;
-        if (pendingRedirect) {
-            if (current.redirect) return null;
-            current.redirect = { op: pendingRedirect, target: word };
-            pendingRedirect = null;
-            continue;
-        }
-        current.words.push(word);
-    }
-
-    if (pendingRedirect) return null;
-    if (current.words.length || current.redirect) {
-        if (!endPipeline()) return null;
-    } else if (commands.length || previousOperator !== ';') return null;
-    delete pipelines[pipelines.length - 1]!.op;
-    return pipelines;
 }
 
 export function expandWord(
