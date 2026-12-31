@@ -211,12 +211,17 @@ test('REPL editor repaints full-source syntax with shared output width and its f
         ...host, colorizer: new JSColorizer(), multilineText: '(',
         config: { ...host.config, colors: true },
     }, { tty: true });
-    for (const [input, expected] of [[') )', '\x1b[31m)'], [').help', '\x1b[90mhelp']]) {
+    for (const [input, expected, column] of [
+        ['', '', 1],
+        [') )', ') \x1b[0m\x1b[31m)\x1b[0m', 4],
+        [').help', ').\x1b[0m\x1b[90mhelp\x1b[0m', 7],
+        ['"汉😀"', '\x1b[96m"汉😀"\x1b[0m', 7],
+    ]) {
         colored.clearLine();
         assert.deepEqual(Array.from(colored.readInput(input)), []);
         printed = '';
         colored.render();
-        assert.ok(printed.includes(expected), printed);
+        assert.equal(printed, '\r\x1b[J' + expected + '\x1b[J\x1b[' + column + 'G');
     }
 });
 

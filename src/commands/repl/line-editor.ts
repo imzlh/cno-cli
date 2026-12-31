@@ -400,7 +400,7 @@ export class LineEditor {
                 : this.#cmd;
             const startOffset = fullExpr.length - this.#cmd.length;
             const { styles } = this.#host.colorizer.colorize(fullExpr);
-            this.#printHighlighted(fullExpr.slice(startOffset), styles.slice(startOffset));
+            this.#printHighlighted(this.#cmd, styles, startOffset);
         } else {
             this.#host.print(this.#cmd);
         }
@@ -464,19 +464,17 @@ export class LineEditor {
         );
     }
 
-    #printHighlighted(str: string, styles: TokenStyle[]): void {
-        let currentStyle: TokenStyle | null = null;
-        for (let i = 0; i < str.length; i++) {
-            const style = styles[i] ?? 'default';
-            if (style !== currentStyle) {
-                if (currentStyle) this.#host.print(COLOR.reset);
-                if (style !== 'default') this.#host.print(COLOR[STYLE_MAP[style]]);
-                currentStyle = style;
-            }
-            const ch = str[i];
-            if (ch !== undefined) this.#host.print(ch);
+    #printHighlighted(str: string, styles: TokenStyle[], offset: number): void {
+        let start = 0;
+        while (start < str.length) {
+            const style = styles[offset + start] ?? 'default';
+            let end = start + 1;
+            while (end < str.length && (styles[offset + end] ?? 'default') === style) end++;
+            if (style !== 'default') this.#host.print(COLOR[STYLE_MAP[style]]);
+            this.#host.print(str.slice(start, end));
+            this.#host.print(COLOR.reset);
+            start = end;
         }
-        if (currentStyle) this.#host.print(COLOR.reset);
     }
 
     #alert(): void {
