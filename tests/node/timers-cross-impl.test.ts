@@ -1,71 +1,23 @@
-/**
- * Regression guard for the two-implementations problem.
- *
- * `globalThis.setTimeout` (cno/src/webapi/basic.ts, class TimeoutOrInterval /
- * Immediate) and `node:timers` (cno/src/node/timers/mod.ts, class Timeout /
- * Immediate) are DIFFERENT function objects wrapping DIFFERENT handle classes.
- * In Node they are literally the same objects, so nothing upstream exercises the
- * cross-boundary path. Here it has to be tested explicitly.
- *
- * Both classes wrap ids from one native handle-id namespace (circu.js/src/
- * mod_timers.c; timeout and immediate queues remain separate), which is WHY
- * cross-clearing works without confusing async_hooks. If a future change gives
- * either side its own bookkeeping, a handle created on one side stops being
- * cancellable from the other and the timer keeps the event loop alive — a
- * silent hang rather than a visible error. That is what these tests pin down.
- *
- * Measured against Node v24.18.0.
- */
-import { ok, strictEqual, throws } from 'node:assert';
+import { deepStrictEqual, notStrictEqual, strictEqual, throws } from 'node:assert';
 import * as timers from 'node:timers';
-import * as timersPromises from 'node:timers/promises';
+import * as timerPromises from 'node:timers/promises';
+import { withTimeout } from '../_helpers/timeout';
 
 const nativeTimers = import.meta.use('timers');
 
-const g = globalThis as unknown as {
-    setTimeout: typeof timers.setTimeout;
-    setInterval: typeof timers.setInterval;
-    setImmediate: typeof timers.setImmediate;
-    clearTimeout: typeof timers.clearTimeout;
-    clearInterval: typeof timers.clearInterval;
-    clearImmediate: typeof timers.clearImmediate;
-};
+const globalTimers = globalThis as unknown as Pick<typeof timers,
+    'setTimeout' | 'setInterval' | 'setImmediate' | 'clearTimeout' | 'clearInterval' | 'clearImmediate'>;
+const facades = [['global', globalTimers], ['module', timers]] as const;
 
-Deno.test('timers cross-impl: timeout and interval cancellation works across facades and handle forms', async () => {
-    const facades = [['global', g], ['module', timers]] as const;
-    const handles: unknown[] = [];
-    const fired: string[] = [];
-    try {
-        for (const [from, make] of facades) {
-            for (const method of ['setTimeout', 'setInterval'] as const) {
-                for (const [via, clear] of facades) {
-                    for (const clearer of ['clearTimeout', 'clearInterval'] as const) {
-                        for (const numeric of [false, true]) {
-                            const label = `${from}.${method}/${via}.${clearer}/${numeric ? 'id' : 'object'}`;
-                            const handle = make[method](() => fired.push(label), 15);
-                            handles.push(handle);
-                            clear[clearer]((numeric ? Number(handle) : handle) as never);
-                        }
-                    }
-                }
-            }
-        }
-        await new Promise<void>(resolve => g.setTimeout(resolve, 120));
-        strictEqual(fired.join(','), '', 'these cancellation cells still ran');
-    } finally {
-        for (const handle of handles) nativeTimers.clearTimeout(Number(handle));
-    }
-});
-
-Deno.test('timers cross-impl: clear functions accept raw native timer ids across facades', () => {
-    for (const [facade, representations] of [[g, [false, true]], [timers, [false]]] as const) {
+Deno.test('timers cross-impl: clearing native timer ids removes the matching native handle', () => {
+    for (const [, facade] of facades) {
         for (const schedule of [nativeTimers.setTimeout, nativeTimers.setInterval]) {
-            for (const clearer of ['clearTimeout', 'clearInterval'] as const) {
-                for (const asString of representations) {
+            for (const clear of [facade.clearTimeout, facade.clearInterval]) {
+                for (const numeric of [true, false]) {
                     const id = schedule(() => {}, 60_000);
                     try {
                         strictEqual(nativeTimers.hasRef(id), true);
-                        facade[clearer](asString ? String(id) as never : id);
+                        clear(numeric ? id : String(id));
                         throws(() => nativeTimers.hasRef(id), /timer not found/);
                     } finally {
                         nativeTimers.clearTimeout(id);
@@ -73,236 +25,118 @@ Deno.test('timers cross-impl: clear functions accept raw native timer ids across
                 }
             }
         }
-    }
-});
-
-Deno.test('timers cross-impl: clearImmediate cancels an untracked native immediate id', async () => {
-    let fired = false;
-    const id = nativeTimers.setImmediate(() => { fired = true; });
-    g.clearImmediate(id);
-    await new Promise<void>(resolve => g.setTimeout(resolve, 20));
-    strictEqual(fired, false);
-});
-
-Deno.test('timers cross-impl: clearImmediate cancels across both facades', async () => {
-    const handles: unknown[] = [];
-    const fired: string[] = [];
-    try {
-        for (const [from, make] of [['global', g.setImmediate], ['module', timers.setImmediate]] as const) {
-            for (const [via, clear] of [['global', g.clearImmediate], ['module', timers.clearImmediate]] as const) {
-                const handle = make(() => fired.push(`${from}/${via}`));
-                handles.push(handle);
-                clear(handle as never);
-            }
+        const id = nativeTimers.setImmediate(() => {});
+        try {
+            strictEqual(nativeTimers.hasRefImmediate(id), true);
+            facade.clearImmediate(id as never);
+            throws(() => nativeTimers.hasRefImmediate(id), /timer not found/);
+        } finally {
+            nativeTimers.clearImmediate(id);
         }
-        await new Promise<void>(resolve => g.setTimeout(resolve, 20));
-        strictEqual(fired.join(','), '', 'these cancellation cells still ran');
-    } finally {
-        for (const handle of handles) nativeTimers.clearImmediate(Number(handle));
     }
 });
 
-Deno.test('timers cross-impl: clearTimeout does not cancel an Immediate handle', async () => {
-    let fired = false;
-    const immediate = timers.setImmediate(() => { fired = true; });
-    timers.clearTimeout(immediate as never);
-    await new Promise<void>(resolve => g.setTimeout(resolve, 20));
-    strictEqual(fired, true);
-});
-
-Deno.test('timers cross-impl: clearImmediate does not cancel a Timeout handle', async () => {
-    let fired = false;
-    const timeout = timers.setTimeout(() => { fired = true; }, 15);
-    timers.clearImmediate(timeout as never);
-    await new Promise<void>(resolve => g.setTimeout(resolve, 40));
-    strictEqual(fired, true);
-});
-
-Deno.test('timers cross-impl: global Immediate lifecycle is safe after it fires', async () => {
-    const immediate = await new Promise<ReturnType<typeof g.setImmediate>>((resolve) => {
-        const handle = g.setImmediate(() => resolve(handle));
-    });
-    strictEqual(immediate.hasRef(), false);
-    strictEqual(immediate.ref(), immediate);
-    strictEqual(immediate.unref(), immediate);
-    strictEqual(immediate.close(), immediate);
-});
-
-for (const [name, schedule, clear, numeric] of [
-    ['global clear/module wrapper', timers.setImmediate, g.clearImmediate, false],
-    ['module clear/global wrapper', g.setImmediate, timers.clearImmediate, false],
-    ['module clear/numeric id', timers.setImmediate, timers.clearImmediate, true],
-] as const) {
-    Deno.test(`timers cross-impl: ${name} preserves Immediate ref and closed state`, () => {
-        for (const toggle of [false, true]) {
-            const immediate = schedule(() => {});
-            if (toggle) {
-                strictEqual(immediate.hasRef(), true);
-                immediate.unref();
-                strictEqual(immediate.hasRef(), false);
-                immediate.ref();
-                strictEqual(immediate.hasRef(), true);
+for (const [from, create] of facades) {
+    for (const [via, cancel] of facades) {
+        Deno.test('timers cross-impl: ' + from + ' timers cannot refresh after ' + via + ' cancellation', async () => {
+            for (const kind of ['timeout', 'interval', 'completed']) {
+                const schedule = kind === 'interval' ? create.setInterval : create.setTimeout;
+                for (const clear of [cancel.clearTimeout, cancel.clearInterval]) {
+                    for (const numeric of [true, false]) {
+                        const fired = Promise.withResolvers<void>();
+                        const timer = schedule(fired.resolve, 1);
+                        try {
+                            if (kind === 'completed') await withTimeout(fired.promise);
+                            else strictEqual(nativeTimers.hasRef(Number(timer)), true);
+                            if (numeric) timer.unref();
+                            clear(numeric ? Number(timer) : timer);
+                            throws(() => nativeTimers.hasRef(Number(timer)), /timer not found/, kind);
+                            strictEqual(timer.hasRef(), !numeric);
+                            strictEqual(timer.unref().hasRef(), false);
+                            strictEqual(timer.ref().hasRef(), true);
+                            strictEqual(timer.refresh(), timer);
+                            throws(() => nativeTimers.hasRef(Number(timer)), /timer not found/, kind);
+                        } finally {
+                            nativeTimers.clearTimeout(Number(timer));
+                        }
+                    }
+                }
             }
-            clear((numeric ? Number(immediate) : immediate) as never);
+        });
+
+        Deno.test('timers cross-impl: ' + via + ' can cancel ' + from + ' immediates without mixing timer kinds', async () => {
+            for (const numeric of [true, false]) {
+                const handle = create.setImmediate(() => {});
+                try {
+                    strictEqual(handle._destroyed, false);
+                    strictEqual(handle.hasRef(), true);
+                    strictEqual(handle.unref(), handle);
+                    strictEqual(handle.hasRef(), false);
+                    strictEqual(handle.ref().hasRef(), true);
+                    cancel.clearImmediate(numeric ? Number(handle) as never : handle);
+                    throws(() => nativeTimers.hasRefImmediate(Number(handle)), /timer not found/);
+                    strictEqual(handle._destroyed, true);
+                    strictEqual(handle.ref(), handle);
+                    strictEqual(handle.hasRef(), false);
+                    strictEqual(handle.unref(), handle);
+                    handle[Symbol.dispose]();
+                } finally {
+                    nativeTimers.clearImmediate(Number(handle));
+                }
+            }
+
+            const tick = Promise.withResolvers<void>();
+            const check = Promise.withResolvers<void>();
+            const timeout = create.setTimeout(tick.resolve, 1);
+            const immediate = create.setImmediate(check.resolve);
+            notStrictEqual(Number(timeout), Number(immediate));
+            cancel.clearImmediate(timeout as never);
+            cancel.clearTimeout(immediate as never);
+            await withTimeout(Promise.all([tick.promise, check.promise]));
             strictEqual(immediate.hasRef(), false);
-            strictEqual(immediate.ref(), immediate);
-            strictEqual(immediate.unref(), immediate);
             strictEqual(immediate.close(), immediate);
-        }
-    });
+        });
+    }
 }
 
-Deno.test('timers cross-impl: Timeout and Immediate handles have distinct ids', () => {
-    const timeout = timers.setTimeout(() => {}, 5000);
-    const immediate = timers.setImmediate(() => {});
-    try {
-        ok(Number(timeout) !== Number(immediate), 'timer handle ids must share one collision-free namespace');
-    } finally {
-        timers.clearTimeout(timeout);
-        timers.clearImmediate(immediate);
-    }
-});
-
-// --- Timeout methods remain safe after the native timer leaves its registry.
-// Ref preference remains observable and mutable even when the timer is gone.
-
-Deno.test('timers cross-impl: global Timeout ref state is safe after clear and fire', async () => {
-    const cleared = g.setTimeout(() => {}, 5000);
-    g.clearTimeout(cleared);
-    strictEqual(cleared.hasRef(), true);
-    strictEqual(cleared.unref(), cleared);
-    strictEqual(cleared.hasRef(), false);
-    strictEqual(cleared.ref(), cleared);
-    strictEqual(cleared.hasRef(), true);
-
-    let callbackRefState = false;
-    let callbackUnrefState = true;
-    let callbackRerefState = false;
-    const fired = await new Promise<typeof cleared>(resolve => {
-        const handle = g.setTimeout(() => {
-            callbackRefState = handle.hasRef();
-            handle.unref();
-            callbackUnrefState = handle.hasRef();
-            handle.ref();
-            callbackRerefState = handle.hasRef();
-            resolve(handle);
-        }, 1);
-    });
-    strictEqual(callbackRefState, true);
-    strictEqual(callbackUnrefState, false);
-    strictEqual(callbackRerefState, true);
-    strictEqual(fired.hasRef(), true);
-    strictEqual(fired.ref(), fired);
-    strictEqual(fired.unref(), fired);
-    strictEqual(fired.hasRef(), false);
-});
-
-Deno.test('timers cross-impl: clearing a completed handle prevents refresh across facades', async () => {
-    for (const [makeName, make] of [['global', g.setTimeout], ['module', timers.setTimeout]] as const) {
-        for (const [clearName, clear] of [
-            ['global object timeout', (handle: unknown) => g.clearTimeout(handle as never)],
-            ['module object timeout', (handle: unknown) => timers.clearTimeout(handle as never)],
-            ['global numeric timeout', (handle: unknown) => g.clearTimeout(Number(handle))],
-            ['module numeric timeout', (handle: unknown) => timers.clearTimeout(Number(handle))],
-            ['global object interval', (handle: unknown) => g.clearInterval(handle as never)],
-            ['module object interval', (handle: unknown) => timers.clearInterval(handle as never)],
-            ['global numeric interval', (handle: unknown) => g.clearInterval(Number(handle))],
-            ['module numeric interval', (handle: unknown) => timers.clearInterval(Number(handle))],
-        ] as const) {
-            let runs = 0;
-            const handle = await new Promise<ReturnType<typeof timers.setTimeout>>(resolve => {
-                const timeout = make(() => { runs++; resolve(timeout); }, 1);
-            });
+Deno.test('timers cross-impl: refresh preserves ref preferences and ignores stale numeric ids', async () => {
+    for (const [, create] of facades) {
+        for (const refed of [true, false]) {
+            const first = Promise.withResolvers<void>();
+            const second = Promise.withResolvers<void>();
+            const states: boolean[] = [];
+            const timer = create.setTimeout(() => {
+                states.push(timer.hasRef());
+                if (states.length === 1) {
+                    states.push(timer.unref().hasRef(), timer.ref().hasRef());
+                    if (!refed) timer.unref();
+                    first.resolve();
+                } else second.resolve();
+            }, 1);
             try {
-                clear(handle);
-                handle.refresh();
-                await new Promise<void>(resolve => g.setTimeout(resolve, 10));
-                strictEqual(runs, 1, `${makeName} handle must observe ${clearName} cancellation after completion`);
+                strictEqual(timer.hasRef(), true);
+                if (!refed) timer.unref();
+                await withTimeout(first.promise);
+                deepStrictEqual(states, [refed, false, true]);
+                const completed = Number(timer);
+                timer.refresh();
+                strictEqual(timer.hasRef(), refed);
+                notStrictEqual(Number(timer), completed);
+                globalTimers.clearTimeout(completed);
+                await withTimeout(second.promise);
+                deepStrictEqual(states, [refed, false, true, refed]);
+                if (refed) timer.unref();
+                else timer.ref();
+                timer.refresh();
+                strictEqual(timer.hasRef(), !refed);
             } finally {
-                clear(handle);
+                timers.clearTimeout(timer);
             }
         }
     }
 });
 
-Deno.test('timers cross-impl: completed numeric ids cancel without crossing a refreshed generation', async () => {
-    for (const make of [g.setTimeout, timers.setTimeout]) {
-        let runs = 0;
-        const timeout = await new Promise<ReturnType<typeof timers.setTimeout>>(resolve => {
-            const handle = make(() => { runs++; resolve(handle); }, 1);
-        });
-        const completedId = Number(timeout);
-        timeout.refresh();
-        const refreshedId = Number(timeout);
-        strictEqual(refreshedId === completedId, false);
-        g.clearTimeout(completedId);
-        await new Promise<void>(resolve => g.setTimeout(resolve, 10));
-        strictEqual(runs, 2, 'the stale completed id must not cancel a newer refresh');
-        timers.clearTimeout(timeout);
-    }
-});
-
-Deno.test('timers cross-impl: completed refresh preserves the timer ref preference', async () => {
-    for (const make of [g.setTimeout, timers.setTimeout]) {
-        for (const refed of [false, true]) {
-            let timeout!: ReturnType<typeof timers.setTimeout>;
-            const keepAlive = timers.setTimeout(() => {}, 1000);
-            try {
-                await new Promise<void>(resolve => {
-                    timeout = make(resolve, 1);
-                    if (!refed) timeout.unref();
-                });
-                timeout.refresh();
-                strictEqual(timeout.hasRef(), refed);
-                await new Promise<void>(resolve => timers.setTimeout(resolve, 10));
-                if (refed) timeout.unref();
-                else timeout.ref();
-                timeout.refresh();
-                strictEqual(timeout.hasRef(), !refed);
-            } finally {
-                timers.clearTimeout(timeout);
-                timers.clearTimeout(keepAlive);
-            }
-        }
-    }
-});
-
-// --- An unref'd handle must not hold the loop open. Verified out-of-process in
-// /d/tmp/ag-timers/p7-results.txt (16/16 exit-timing cases match Node); in-process
-// we can still pin that unref/hasRef agree about the ref state, which is what the
-// loop consults.
-
-Deno.test('timers cross-impl: unref/ref move hasRef on both implementations', () => {
-    const m = timers.setTimeout(() => {}, 5000);
-    strictEqual(m.hasRef(), true, 'module: ref by default');
-    m.unref();
-    strictEqual(m.hasRef(), false, 'module: false after unref');
-    m.ref();
-    strictEqual(m.hasRef(), true, 'module: true again after ref');
-    timers.clearTimeout(m);
-
-    const gt = g.setTimeout(() => {}, 5000);
-    strictEqual(gt.hasRef(), true, 'global: ref by default');
-    gt.unref();
-    strictEqual(gt.hasRef(), false, 'global: false after unref');
-    gt.ref();
-    strictEqual(gt.hasRef(), true, 'global: true again after ref');
-    g.clearTimeout(gt);
-});
-
-Deno.test('timers cross-impl: timers/promises setTimeout honours ref:false while the loop is held open', async () => {
-    const keepAlive = timers.setInterval(() => {}, 20);
-    try {
-        strictEqual(await timersPromises.setTimeout(15, 'v', { ref: false }), 'v');
-    } finally {
-        timers.clearInterval(keepAlive);
-    }
-});
-
-Deno.test('timers cross-impl: node:timers promises namespace is the same object as the submodule', () => {
-    strictEqual(
-        timersPromises.setTimeout,
-        timers.promises.setTimeout,
-        'timers/promises.setTimeout === timers.promises.setTimeout',
-    );
+Deno.test('timers cross-impl: both promises exports share a working unref timeout', async () => {
+    strictEqual(timerPromises.setTimeout, timers.promises.setTimeout);
+    strictEqual(await withTimeout(timerPromises.setTimeout(1, 'tick', { ref: false })), 'tick');
 });
