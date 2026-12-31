@@ -199,7 +199,7 @@ export function installInspectorBridge(options: InspectorBridgeInstallOptions): 
 
 	const requireContextHandle = (entry: ContextRegistration): InspectorContextHandle => {
 		if (disposed || entry.disposed) throw new Error('Inspector bridge is closed')
-		const inspector = current()
+		const inspector = closing ? null : current()
 		if (inspector && !entry.handle) entry.handle = inspector.registerContext(entry.options)
 		if (!entry.handle) throw new Error('Inspector is not active')
 		return entry.handle
@@ -207,7 +207,7 @@ export function installInspectorBridge(options: InspectorBridgeInstallOptions): 
 
 	const requireDomainHandle = (entry: DomainRegistration): InspectorDomainHandle => {
 		if (disposed || entry.disposed) throw new Error('Inspector bridge is closed')
-		const inspector = current()
+		const inspector = closing ? null : current()
 		if (inspector && !entry.handle) entry.handle = inspector.registerDomain(entry.name, entry.commands, entry.onDetach)
 		if (!entry.handle) throw new Error('Inspector is not active')
 		return entry.handle
@@ -248,7 +248,7 @@ export function installInspectorBridge(options: InspectorBridgeInstallOptions): 
 			if (disposed) throw new Error('Inspector bridge is closed')
 			const entry: ContextRegistration = { options: contextOptions, handle: null, disposed: false }
 			contexts.push(entry)
-			const mounted = current()
+			const mounted = closing ? null : current()
 			if (mounted) {
 				try {
 					entry.handle = mounted.registerContext(contextOptions)
@@ -295,7 +295,7 @@ export function installInspectorBridge(options: InspectorBridgeInstallOptions): 
 			if (!name || name.includes('.')) throw new TypeError('Inspector domain name must be a non-empty identifier')
 			const entry: DomainRegistration = { name, commands, onDetach, handle: null, disposed: false }
 			domains.push(entry)
-			const mounted = current()
+			const mounted = closing ? null : current()
 			if (mounted) {
 				try {
 					entry.handle = mounted.registerDomain(name, commands, onDetach)

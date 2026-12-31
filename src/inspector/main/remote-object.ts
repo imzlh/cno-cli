@@ -22,18 +22,18 @@ const SET_SIZE_GETTER = Object.getOwnPropertyDescriptor(Set.prototype, 'size')!.
 interface Entry { value: unknown; group: string }
 
 const MAX_STORE_SIZE = { low: 1000, normal: 3000, high: 10000 }[getMemoryTier()] ?? 3000;
+let nextObjectId = 0;
 
 /** Index access helper that never throws on primitives. */
 type Indexable = Record<PropertyKey, unknown>;
 
 export class Serializer {
-	private objSeq = 0;
 	private store = new Map<string, Entry>();
 	private groups = new Map<string, Set<string>>();
 
 	add(value: unknown, group = 'default'): string {
 		if (this.store.size >= MAX_STORE_SIZE) this.evictOldest();
-		const id = `obj:${++this.objSeq}`;
+		const id = `obj:${++nextObjectId}`;
 		this.store.set(id, { value, group });
 		let ids = this.groups.get(group);
 		if (!ids) {

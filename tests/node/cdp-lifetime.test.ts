@@ -194,10 +194,45 @@ Deno.test('inspector: shutdown revokes all context handles and releases custom a
     }
 });
 
+Deno.test('inspector: context cleanup blocks registration and discovery until detach settles', async () => {
+    for (const forced of [false, true]) {
+        const inspector = new Inspector({ port: 0, entryFile: 'entry.ts' });
+        const cleanup = Promise.withResolvers<void>();
+        inspector.registerContext({
+            name: 'delayed', evaluate: () => undefined,
+            remoteObject: () => ({ type: 'object', objectId: 'pending' }),
+            releaseObject: () => cleanup.promise,
+        }).remoteObject({});
+        Reflect.set(inspector, 'state', 'active');
+        if (forced) inspector.forceStop();
+        const stopped = inspector.detach();
+        let didStop = false;
+        void stopped.then(() => { didStop = true; });
+        const sandbox = new engine.Sandbox();
+        await Promise.resolve();
+        strictEqual(didStop, false);
+        strictEqual(Reflect.get(inspector, 'state'), 'idle');
+        throws(() => inspector.registerContext({ name: 'late', evaluate: () => undefined }), /stopping/);
+        throws(() => inspector.registerDomain('Late', { ready: () => true }), /stopping/);
+        await rejects(() => inspector.attach(), /stopping/);
+        await rejects(() => inspector.waitForConnection(), /stopping/);
+        await rejects(() => inspector.waitForDebugger(), /stopping/);
+        deepStrictEqual(inspector.getExecutionContexts().map(context => context.id), [1]);
+        cleanup.resolve();
+        await stopped;
+        const live = inspector.registerContext({ name: 'next', evaluate: () => undefined });
+        ok(live.id > 1);
+        ok(inspector.getExecutionContexts().length > 2);
+        strictEqual(typeof sandbox.global, 'object');
+        await inspector.detach();
+    }
+});
+
 Deno.test('inspector: reopening retains registrations without reusing context or object identities', async () => {
     const bus = import.meta.use('evbus');
     const published = bus.get('cno.inspector', 'bridge');
-    const bridge = installInspectorBridge({ entryFile: import.meta.url });
+    let mounted: Inspector | undefined;
+    const bridge = installInspectorBridge({ entryFile: import.meta.url, onOpen: inspector => { mounted = inspector; } });
     const keepAlive = setInterval(() => {}, 1000);
     const context = bridge.registerContext({ name: 'page', evaluate: () => undefined });
     const released: string[] = [];
@@ -238,12 +273,30 @@ Deno.test('inspector: reopening retains registrations without reusing context or
         await new Promise(resolve => setTimeout(resolve, 20));
         strictEqual(didStop, false);
         deepStrictEqual([...raw], ['same']);
+        const oldInspector = mounted!;
+        const lateReleased: string[] = [];
+        const late = bridge.registerContext({
+            name: 'late', evaluate: () => undefined,
+            remoteObject: () => ({ type: 'object', objectId: 'late' }),
+            releaseObject(id) { lateReleased.push(id); },
+        });
+        const lateDomain = bridge.registerDomain('Late', { ready: () => true });
+        throws(() => late.remoteObject({}), /not active/);
+        throws(() => late.id, /not active/);
+        strictEqual(lateDomain.emit('ready'), false);
+        deepStrictEqual((Reflect.get(oldInspector, 'contextRegistry') as InspectorContextRegistry).list(), []);
+        strictEqual(oldInspector.getDomains().some(domain => domain.name === 'Late'), false);
         cleanup.resolve();
         await stopped;
         deepStrictEqual(released, ['same']);
         ok(reopening);
         ok((await reopening).startsWith('ws://'));
         strictEqual(bridge.isActive(), true);
+        notStrictEqual(mounted, oldInspector);
+        ok(late.id > 1);
+        const lateObject = late.remoteObject({});
+        ok(lateObject.objectId);
+        strictEqual(mounted!.getDomains().some(domain => domain.name === 'Late'), true);
         const value = { value: 2 };
         const next = context.remoteObject(value);
         const nextCustom = custom.remoteObject(value);
@@ -259,6 +312,7 @@ Deno.test('inspector: reopening retains registrations without reusing context or
         strictEqual(context.resolveObject(next.objectId!), value);
         await bridge.close();
         deepStrictEqual(released, ['same', 'same']);
+        deepStrictEqual(lateReleased, ['late']);
     } finally {
         await bridge.dispose();
         clearInterval(keepAlive);

@@ -1,4 +1,4 @@
-import { deepStrictEqual, ok, rejects, strictEqual, throws } from 'node:assert';
+import { deepStrictEqual, notStrictEqual, ok, rejects, strictEqual, throws } from 'node:assert';
 import { registerProtocolHandlers } from '../../src/inspector/domains/protocol';
 import { Evaluator } from '../../src/inspector/main/evaluator';
 import { Hooks } from '../../src/inspector/main/hooks';
@@ -6,11 +6,13 @@ import { PauseController } from '../../src/inspector/main/pause-controller';
 import { Serializer } from '../../src/inspector/main/remote-object';
 import { createRpcHandlers } from '../../src/inspector/main/rpc-handlers';
 import { RPC_TRANSPORT } from '../../src/inspector/shared/rpc-contract';
+import type { PausedEvent } from '../../src/inspector/shared/cdp';
 import type { MainEndpoint, RpcHandlerTable } from '../../src/inspector/transport/main-endpoint';
 import type { WorkerEndpoint } from '../../src/inspector/transport/worker-endpoint';
 import { CDPDispatcher, CDPError, CdpErrorCode } from '../../src/inspector/worker/dispatcher';
 
 const engine = import.meta.use('engine');
+const debug = import.meta.use('debug');
 const os = import.meta.use('os');
 
 function mainHandlers(): { handlers: RpcHandlerTable; serializer: Serializer; hooks: Hooks } {
@@ -25,6 +27,59 @@ function mainHandlers(): { handlers: RpcHandlerTable; serializer: Serializer; ho
     );
     return { handlers, serializer, hooks };
 }
+
+Deno.test('cdp memory: replaced object stores and pause controllers reject previous identities', () => {
+    const previous = mainHandlers();
+    const staleObjectId = previous.serializer.add({ value: 'previous' });
+    previous.serializer.clear();
+    const current = mainHandlers();
+    const replacement = { value: 'current' };
+    const currentObjectId = current.serializer.add(replacement);
+    notStrictEqual(currentObjectId, staleObjectId);
+    throws(() => current.handlers.getProperties!({ objectId: staleObjectId }), CDPError);
+    current.serializer.release(staleObjectId);
+    strictEqual(current.serializer.resolve(currentObjectId), replacement);
+    current.serializer.clear();
+
+    const frameIds: string[] = [];
+    const observations: Array<{ live: boolean; stale: boolean }> = [];
+    const controllers: PauseController[] = [];
+    const sandbox = new engine.Sandbox();
+    for (let index = 0; index < 2; index++) {
+        let controller: PauseController;
+        const endpoint = {
+            emit(_event: number, payload: PausedEvent) {
+                const frame = payload.callFrames[0];
+                if (!frame) return true;
+                frameIds.push(frame.callFrameId);
+                let live = false;
+                let stale = false;
+                try { live = controller.frame(frame.callFrameId).depth > 0; } catch {}
+                if (index > 0) {
+                    try { controller.frame(frameIds[0]); stale = true; } catch {}
+                }
+                observations.push({ live, stale });
+                return true;
+            },
+            serviceWhilePaused: () => debug.STEP_NONE,
+        } as unknown as MainEndpoint;
+        controller = new PauseController(endpoint, new Serializer(), () => true,
+            file => ({ scriptId: file, url: file }));
+        controllers.push(controller);
+        debug.start((...args) => controller.onBreak(...args));
+        try {
+            strictEqual(sandbox.call('(function probe() { debugger; return 42; })()', 'identity-frame.js'), 42);
+        } finally {
+            debug.stop();
+        }
+    }
+    strictEqual(frameIds.length, 2);
+    notStrictEqual(frameIds[0], frameIds[1]);
+    deepStrictEqual(observations, [{ live: true, stale: false }, { live: true, stale: false }]);
+    for (const controller of controllers) {
+        for (const id of frameIds) throws(() => controller.frame(id), CDPError);
+    }
+});
 
 Deno.test('cdp memory: counters and collection route to the inspected runtime', async () => {
     const dispatcher = new CDPDispatcher();

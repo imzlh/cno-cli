@@ -94,6 +94,7 @@ export class Inspector {
 	private nextConnectionId = 1
 	private readonly contextConsoleBacklog = new Map<number, ConsolePayload[]>()
 	private clearingContexts = false
+	private contextCleanup: Promise<void> | null = null
 
 	/** Live DevTools connection state — read by the pause controller. */
 	private connected = false
@@ -124,7 +125,7 @@ export class Inspector {
 
 	/** Register an application owned JS realm for Runtime executionContext APIs. */
 	registerContext(options: InspectorContextOptions): InspectorContextHandle {
-		if (this.clearingContexts || this.state === 'stopping') throw new Error('Inspector is stopping')
+		if (this.contextCleanup || this.state === 'stopping') throw new Error('Inspector is stopping')
 		if (!options || typeof options.name !== 'string' || typeof options.evaluate !== 'function') {
 			throw new TypeError('Inspector context requires a name and evaluate callback')
 		}
@@ -163,6 +164,7 @@ export class Inspector {
 
 	/** Register a host supplied CDP domain. Handlers execute on the main thread. */
 	registerDomain(name: string, commands: Record<string, InspectorHandler>, onDetach?: () => void): InspectorDomainHandle {
+		if (this.contextCleanup || this.state === 'stopping') throw new Error('Inspector is stopping')
 		if (!/^[A-Za-z][A-Za-z0-9_]*$/.test(name)) {
 			throw new TypeError('Inspector domain name must be an identifier')
 		}
@@ -202,7 +204,7 @@ export class Inspector {
 		const defaultContext = this.target?.type === 'page'
 			? { ...DEFAULT_CONTEXT, auxData: { isDefault: false } }
 			: DEFAULT_CONTEXT
-		if (!this.clearingContexts && this.state !== 'stopping') this.contextRegistry.reconcile()
+		if (!this.contextCleanup && this.state !== 'stopping') this.contextRegistry.reconcile()
 		return [defaultContext, ...this.contextRegistry.list()]
 	}
 
@@ -323,7 +325,7 @@ export class Inspector {
 	}
 
 	async attach(): Promise<void> {
-		if (this.clearingContexts) throw new Error('Inspector is stopping')
+		if (this.contextCleanup) throw new Error('Inspector is stopping')
 		const state = this.state
 		if (state !== 'idle') throw new Error(`Inspector is already ${state}`)
 		const generation = this.generation + 1
@@ -510,6 +512,7 @@ export class Inspector {
 	}
 
 	waitForConnection(timeoutMs?: number): Promise<void> {
+		if (this.contextCleanup) return Promise.reject(new Error('Inspector is stopping'))
 		if (this.connected) return Promise.resolve()
 		if (this.state === 'stopping') return Promise.reject(new Error('Inspector is stopping'))
 		return new Promise<void>((resolve, reject) => {
@@ -536,6 +539,7 @@ export class Inspector {
 	}
 
 	waitForDebugger(): Promise<void> {
+		if (this.contextCleanup) return Promise.reject(new Error('Inspector is stopping'))
 		if (this.runtimeReady) return Promise.resolve()
 		if (this.state === 'stopping') return Promise.reject(new Error('Inspector is stopping'))
 		if (!this.connected && this.disconnectError) return Promise.reject(this.disconnectError)
@@ -555,12 +559,12 @@ export class Inspector {
 		if (state === 'idle') {
 			this.disposeContextRegistrations()
 			this.rejectWaiters(new Error('Inspector stopped before the requested state was reached'))
-			await this.contextRegistry.waitForCleanup()
+			await this.contextCleanup
 			return
 		}
 		const promise = this.beginStop(this.generation, this.worker, new Error('Inspector detached'))
 		if (promise) await promise
-		await this.contextRegistry.waitForCleanup()
+		await this.contextCleanup
 	}
 
 	/**
@@ -603,6 +607,8 @@ export class Inspector {
 
 	private disposeContextRegistrations(): void {
 		if (this.clearingContexts) return
+		this.contextCleanup ??= Promise.resolve().then(() => this.contextRegistry.waitForCleanup())
+			.finally(() => { this.contextCleanup = null })
 		this.clearingContexts = true
 		try {
 			this.contextRegistry.disposeAll()

@@ -13,6 +13,7 @@ import type { Serializer } from './remote-object'
 
 const BACKTRACE_GROUP = 'backtrace'
 const sourcemap = import.meta.use('sourcemap') as SourceMapLookup
+let nextPauseEpoch = 0
 
 export interface PausedFrame {
 	depth: number
@@ -22,7 +23,6 @@ export interface PausedFrame {
 
 export class PauseController {
 	private lastStepMode: StepCode = Step.None
-	private epoch = 0
 	private readonly frames = new Map<string, PausedFrame>()
 
 	constructor(
@@ -41,7 +41,7 @@ export class PauseController {
 			if (reason === BreakReason.Step && this.lastStepMode !== Step.None) native.step(this.lastStepMode)
 			return 0
 		}
-		this.epoch++
+		const epoch = ++nextPauseEpoch
 		try {
 			const snapshot = this.snapshot?.()
 			const callFrames: CallFrame[] = []
@@ -78,7 +78,7 @@ export class PauseController {
 				]
 				if (hasClosure) scopeChain.push({ type: 'closure', object: this.remoteObject(context, closure) })
 				scopeChain.push({ type: 'global', object: this.remoteObject(context, info.globalObject) })
-				const callFrameId = this.epoch + ':' + callFrames.length
+				const callFrameId = epoch + ':' + callFrames.length
 				const frame: CallFrame = {
 					callFrameId, executionContextId, sourcePath, functionName: name, url: location.url, scopeChain,
 					location: {
