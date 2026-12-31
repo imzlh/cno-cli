@@ -1,56 +1,33 @@
-// Response.clone() / Request.clone() must not consume the ORIGINAL's body.
-//
-// Every expectation below was measured against node v24.18.0.
+import { deepStrictEqual, rejects, strictEqual, throws } from 'node:assert';
+import { encodeUtf8 } from '../_helpers/bytes.ts';
 
-import { rejects, strictEqual, throws } from 'node:assert';
-
-/** A stream body, so the clone path cannot short-circuit through a buffer. */
-function streamOf(...parts: string[]): ReadableStream<Uint8Array> {
-    const enc = new TextEncoder();
+function streamOf(text: string): ReadableStream<Uint8Array> {
     return new ReadableStream({
-        start(c) {
-            for (const p of parts) c.enqueue(enc.encode(p));
-            c.close();
+        start(controller) {
+            controller.enqueue(encodeUtf8(text));
+            controller.close();
         },
     });
 }
 
-Deno.test({ name: 'Response.clone: metadata survives and each body remains independently readable', timeout: 10000 }, async () => {
-    const r = new Response('PAYLOAD', { status: 201, statusText: 'Made', headers: { 'x-h': 'v', 'content-type': 'text/plain' } });
-    const c1 = r.clone();
-    const c2 = r.clone();
-    strictEqual(c1.status, 201);
-    strictEqual(c1.statusText, 'Made');
-    strictEqual(c1.headers.get('x-h'), 'v');
-    strictEqual(c1.headers.get('content-type'), 'text/plain');
-    c1.headers.set('x-h', 'changed');
-    strictEqual(r.headers.get('x-h'), 'v');
-    strictEqual(new TextDecoder().decode(await c1.arrayBuffer()), 'PAYLOAD');
-    strictEqual(r.bodyUsed, false);
-    strictEqual(await c2.text(), 'PAYLOAD');
-    strictEqual(r.bodyUsed, false);
-    strictEqual(await r.text(), 'PAYLOAD');
-});
-
-// ---------------------------------------------------------------- unchanged rows
-// These already matched node before the fix.
-
-Deno.test({ name: 'Response.clone: cloning a consumed body still rejects', timeout: 10000 }, async () => {
-    const r = new Response('PAYLOAD');
-    const reader = r.body!.getReader();
-    while (true) {
-        const { done } = await reader.read();
-        if (done) break;
+Deno.test('Body: buffered clones preserve metadata and consume independently in either order', async () => {
+    const headers = { 'x-h': 'v', 'content-type': 'text/plain' };
+    const response = new Response('payload', { status: 201, statusText: 'Made', headers });
+    const request = new Request('http://x/p', { method: 'POST', body: 'payload', headers });
+    for (const original of [request, response]) {
+        const first = original.clone();
+        const last = original.clone();
+        if (first instanceof Response) deepStrictEqual([first.status, first.statusText], [201, 'Made']);
+        else deepStrictEqual([first.method, first.url], ['POST', 'http://x/p']);
+        deepStrictEqual([...first.headers], [...original.headers]);
+        first.headers.set('x-h', 'changed');
+        strictEqual(original.headers.get('x-h'), 'v');
+        strictEqual(await first.text(), 'payload');
+        strictEqual(original.bodyUsed, false);
+        strictEqual(await original.text(), 'payload');
+        throws(() => original.clone(), TypeError);
+        strictEqual(await last.text(), 'payload');
     }
-    reader.releaseLock();
-    strictEqual(r.bodyUsed, true);
-    throws(() => r.clone(), TypeError);
-});
-
-Deno.test({ name: 'Response.clone: cloning after text() rejects', timeout: 10000 }, async () => {
-    const r = new Response('PAYLOAD');
-    strictEqual(await r.text(), 'PAYLOAD');
-    throws(() => r.clone(), TypeError);
 });
 
 Deno.test('Response: consumed bodies release the combined byte result', async () => {
@@ -79,20 +56,31 @@ Deno.test('Response: consumed bodies release the combined byte result', async ()
     strictEqual(response.bodyUsed, true);
 });
 
-Deno.test({ name: 'Response.body: a direct tee still marks the body used', timeout: 10000 }, async () => {
-    const r = new Response('PAYLOAD');
-    const [a, b] = r.body!.tee();
-    strictEqual(r.bodyUsed, false);
-    const rd = b.getReader();
-    while (true) {
-        const { done } = await rd.read();
-        if (done) break;
+Deno.test('Body: cloning a stream snapshots each subview before the first consumer can change it', async () => {
+    for (const cloneFirst of [false, true]) {
+        for (const asRequest of [false, true]) {
+            const view = Uint8Array.of(0, 1, 2, 3).subarray(1, 3);
+            const body = new ReadableStream<Uint8Array>({
+                start(controller) { controller.enqueue(view); controller.close(); },
+            });
+            const init = { method: 'POST', body, duplex: 'half' };
+            const original = asRequest ? new Request('http://x/', init) : new Response(body);
+            const copy = original.clone();
+            const [leading, lagging] = cloneFirst ? [copy, original] : [original, copy];
+            const reader = leading.body!.getReader();
+            const chunk = (await reader.read()).value!;
+            reader.releaseLock();
+            throws(() => leading.clone(), TypeError);
+            new Uint8Array(chunk.buffer).fill(9);
+            strictEqual(lagging.bodyUsed, false);
+            const other = (await lagging.body!.getReader().read()).value!;
+            strictEqual(other.byteOffset, 1);
+            deepStrictEqual(other, Uint8Array.of(1, 2));
+            deepStrictEqual(new Uint8Array(other.buffer), Uint8Array.of(0, 1, 2, 3));
+        }
     }
-    strictEqual(r.bodyUsed, true);
-    void a;
 });
 
-// ------------------------------------------------------------------------ Request
 Deno.test('Body: stream consumption is shared while clone branches remain independent', async () => {
     const constructors = [
         (body: ReadableStream<Uint8Array> | null) => new Response(body),
@@ -180,32 +168,4 @@ Deno.test('Body: stream consumption is shared while clone branches remain indepe
         throws(() => new Response(buffered.body), TypeError);
         await rejects(() => shared.text(), TypeError);
     }
-});
-
-Deno.test({ name: 'Request.clone: a string body clone works in either order', timeout: 10000 }, async () => {
-    const a = new Request('http://x/', { method: 'POST', body: 'REQBODY' });
-    const ac = a.clone();
-    strictEqual(await ac.text(), 'REQBODY');
-    strictEqual(await a.text(), 'REQBODY');
-
-    const b = new Request('http://x/', { method: 'POST', body: 'REQBODY' });
-    const bc = b.clone();
-    strictEqual(await b.text(), 'REQBODY');
-    strictEqual(await bc.text(), 'REQBODY');
-});
-
-Deno.test({ name: 'Request.clone: cloning a consumed body rejects', timeout: 10000 }, async () => {
-    const q = new Request('http://x/', { method: 'POST', body: 'REQBODY' });
-    strictEqual(await q.text(), 'REQBODY');
-    throws(() => q.clone(), TypeError);
-});
-
-Deno.test({ name: 'Request.clone: method, url and headers survive', timeout: 10000 }, async () => {
-    const q = new Request('http://x/p', { method: 'POST', body: 'REQBODY', headers: { 'x-h': 'v' } });
-    const c = q.clone();
-    strictEqual(c.method, 'POST');
-    strictEqual(c.url, 'http://x/p');
-    strictEqual(c.headers.get('x-h'), 'v');
-    strictEqual(await c.text(), 'REQBODY');
-    strictEqual(await q.text(), 'REQBODY');
 });

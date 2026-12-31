@@ -1,73 +1,41 @@
 import { deepStrictEqual, strictEqual, ok, rejects, throws } from 'node:assert';
-import { createHash } from 'node:crypto';
-import { concatBytes as concatenate } from '../_helpers/bytes';
 import { withTimeout } from '../_helpers/timeout';
 
-// Byte integrity and terminal-state behavior for tee() and body cloning.
+const { bytesEqual } = import.meta.use('algorithm');
 
-const sha = (b: Uint8Array | string): string =>
-    createHash('sha256').update(b as never).digest('hex').slice(0, 16);
-
-/** Deterministic source: `n` chunks of `size` bytes, chunk i filled with 'A'+i%26. */
-function makeSource(n: number, size: number, onCancel?: (r: unknown) => void) {
-    let i = 0;
-    return new ReadableStream<Uint8Array>({
-        pull(ctrl) {
-            if (i >= n) { ctrl.close(); return; }
-            const buf = new Uint8Array(size);
-            buf.fill(65 + (i % 26));
-            ctrl.enqueue(buf);
-            i++;
-        },
-        cancel(reason) { onCancel?.(reason); },
-    });
-}
-
-async function drain(s: ReadableStream<Uint8Array>) {
-    const rd = s.getReader();
-    const parts: Uint8Array[] = [];
-    for (;;) {
-        const { done, value } = await rd.read();
-        if (done) break;
-        parts.push(value!);
+Deno.test('tee and body clones: lopsided reads preserve each chunk and its ownership', async () => {
+    const chunks = Array.from({ length: 64 }, (_, index) => new Uint8Array(16384).fill(index));
+    for (const kind of ['tee', 'request', 'response']) {
+        let position = 0;
+        const source = new ReadableStream<Uint8Array>({
+            pull(controller) {
+                controller.enqueue(chunks[position++]!);
+                if (position === chunks.length) controller.close();
+            },
+        });
+        const init = { body: source, method: 'POST', duplex: 'half' };
+        const owner = kind === 'request' ? new Request('http://x/', init) : new Response(source);
+        const clone = kind === 'tee' ? null : owner.clone();
+        const [original, copy] = clone ? [owner.body!, clone.body!] : source.tee();
+        const left = original.getReader(), right = copy.getReader();
+        strictEqual(owner.bodyUsed, false);
+        const leading = await Promise.all(chunks.slice(0, 10).map(() => left.read()));
+        strictEqual(owner.bodyUsed, true);
+        for (const expected of chunks) {
+            const { value } = await right.read();
+            ok(value && bytesEqual(value, expected));
+            if (clone) value.fill(255);
+            else strictEqual(value, expected);
+        }
+        strictEqual((await right.read()).done, true);
+        for (const [index, expected] of chunks.entries()) {
+            const { value } = leading[index] ?? await left.read();
+            ok(value && bytesEqual(value, expected));
+            strictEqual(value[0], index);
+        }
+        strictEqual((await left.read()).done, true);
+        strictEqual(position, chunks.length);
     }
-    const all = concatenate(parts);
-    return { chunks: parts.length, total: all.byteLength, hash: sha(all) };
-}
-
-// --- tee(): both branches must equal the original, byte for byte -------------
-
-Deno.test('tee: both branches byte-identical to the source', async () => {
-    const baseline = await drain(makeSource(8, 1024));
-    strictEqual(baseline.total, 8192);
-    const [a, b] = makeSource(8, 1024).tee();
-    const ra = await drain(a);
-    const rb = await drain(b);
-    strictEqual(ra.chunks, 8);
-    strictEqual(rb.chunks, 8, 'lagging branch must still see all 8 chunks');
-    strictEqual(ra.total, 8192, 'branch A byte count');
-    strictEqual(rb.total, 8192, 'branch B byte count');
-    strictEqual(ra.hash, baseline.hash, 'branch A hash must equal the source');
-    strictEqual(rb.hash, baseline.hash, 'branch B hash must equal the source');
-});
-
-Deno.test('tee: 1 MiB lopsided consumption drops no bytes', async () => {
-    const [a, b] = makeSource(64, 16384).tee();
-    const ra = a.getReader(), rb = b.getReader();
-    const pa: Uint8Array[] = [], pb: Uint8Array[] = [];
-    for (let k = 0; k < 10; k++) { const x = await ra.read(); if (!x.done) pa.push(x.value!); }
-    for (;;) { const x = await rb.read(); if (x.done) break; pb.push(x.value!); }
-    for (;;) { const x = await ra.read(); if (x.done) break; pa.push(x.value!); }
-    const A = concatenate(pa), B = concatenate(pb);
-    strictEqual(A.byteLength, 1048576, 'branch A must be exactly 1 MiB');
-    strictEqual(B.byteLength, 1048576, 'branch B must be exactly 1 MiB');
-    strictEqual(sha(A), sha(B), '1 MiB lopsided tee must hash equal');
-});
-
-Deno.test('tee: abandoning one branch still completes the other', async () => {
-    const [a] = makeSource(5, 256).tee();
-    const ra = await drain(a);
-    strictEqual(ra.total, 1280);
 });
 
 Deno.test('tee: underlying cancel runs only after BOTH branches cancel', async () => {
@@ -115,12 +83,22 @@ Deno.test('tee: underlying cancel runs only after BOTH branches cancel', async (
     }
 });
 
-Deno.test('tee: locks the source and hands out unlocked branches', () => {
-    const rs = makeSource(2, 8);
-    const [a, b] = rs.tee();
-    ok(rs.locked, 'tee must lock the source');
-    throws(() => rs.getReader(), TypeError, 'getReader on a tee\'d source must throw TypeError');
-    ok(!a.locked && !b.locked, 'branches start unlocked');
+Deno.test('tee: locks the source and closes idle branches after the last chunk', async () => {
+    for (const queued of [false, true]) {
+        let controller!: ReadableStreamDefaultController<number>;
+        const source = new ReadableStream<number>({ start(value) { controller = value; } });
+        const branches = source.tee();
+        const [left, right] = branches;
+        branches.reverse();
+        ok(source.locked && !left.locked && !right.locked);
+        throws(() => source.getReader(), TypeError);
+        const canceled = left.cancel();
+        const reader = right.getReader();
+        if (queued) controller.enqueue(42);
+        controller.close();
+        if (queued) deepStrictEqual(await reader.read(), { value: 42, done: false });
+        await withTimeout(Promise.all([canceled, reader.closed]), 1000, 'tee source close');
+    }
 });
 
 Deno.test('tee: source error reaches both branches', async () => {
@@ -239,51 +217,18 @@ Deno.test('tee: source error reaches both branches', async () => {
     await withTimeout(Promise.all(closed), 1000, 'source errors after delivering a chunk');
 });
 
-// --- Response.clone() / Request.clone(): both halves must be readable -------
-
-Deno.test('Response.clone: 300 KiB binary is byte-exact in both halves', async () => {
-    const big = new Uint8Array(300 * 1024);
-    for (let i = 0; i < big.length; i++) big[i] = (i * 31 + 7) & 0xff;
-    const expect = sha(big);
-    const r = new Response(big);
-    const c = r.clone();
-    const a = new Uint8Array(await r.arrayBuffer());
-    const b = new Uint8Array(await c.arrayBuffer());
-    strictEqual(a.byteLength, 307200);
-    strictEqual(b.byteLength, 307200);
-    strictEqual(sha(a), expect, 'original hash');
-    strictEqual(sha(b), expect, 'clone hash');
-});
-
-Deno.test('Response.clone: stream-backed body, both halves byte-exact', async () => {
-    const r = new Response(makeSource(20, 1024));
-    const c = r.clone();
-    const a = new Uint8Array(await r.arrayBuffer());
-    const b = new Uint8Array(await c.arrayBuffer());
-    strictEqual(a.byteLength, 20480, 'original length');
-    strictEqual(b.byteLength, 20480, 'clone length');
-    strictEqual(sha(a), sha(b), 'stream-backed clone must hash equal');
-});
-
-Deno.test('Response.clone: stream-backed lopsided readers stay in sync', async () => {
-    let i = 0;
-    const src = new ReadableStream<Uint8Array>({
-        pull(ctl) {
-            if (i >= 32) { ctl.close(); return; }
-            const u = new Uint8Array(4096); u.fill(i & 0xff); ctl.enqueue(u); i++;
-        },
-    });
-    const r = new Response(src);
-    const c = r.clone();
-    const ra = r.body!.getReader(), rb = c.body!.getReader();
-    const pa: Uint8Array[] = [], pb: Uint8Array[] = [];
-    for (let k = 0; k < 5; k++) { const x = await ra.read(); if (!x.done) pa.push(x.value!); }
-    for (;;) { const x = await rb.read(); if (x.done) break; pb.push(x.value!); }
-    for (;;) { const x = await ra.read(); if (x.done) break; pa.push(x.value!); }
-    const A = concatenate(pa), B = concatenate(pb);
-    strictEqual(A.byteLength, 131072, 'original total');
-    strictEqual(B.byteLength, 131072, 'clone total');
-    strictEqual(sha(A), sha(B), 'lopsided clone readers must hash equal');
+Deno.test('Body clones isolate the full backing store even when the second reader starts late', async () => {
+    for (const cloneFirst of [true, false]) {
+        const payload = Uint8Array.from({ length: 300 * 1024 }, (_, index) => index * 31 + 7);
+        const response = new Response(payload);
+        const clone = response.clone();
+        const [leading, lagging] = cloneFirst ? [clone, response] : [response, clone];
+        const bytes = await leading.bytes();
+        ok(bytesEqual(bytes, payload));
+        bytes.fill(0);
+        strictEqual(lagging.bodyUsed, false);
+        ok(bytesEqual(new Uint8Array(await lagging.arrayBuffer()), payload));
+    }
 });
 
 Deno.test('Response.clone: clone-of-clone chain keeps every link readable', async () => {
@@ -297,19 +242,13 @@ Deno.test('Response.clone: clone-of-clone chain keeps every link readable', asyn
     }
 });
 
-// --- body single-use enforcement --------------------------------------------
-
-Deno.test('body: a second read of the same body must reject', async () => {
+Deno.test('Body: consumption is shared across reader methods', async () => {
     for (const [first, second] of [
         ['text', 'arrayBuffer'], ['json', 'text'], ['arrayBuffer', 'blob'], ['bytes', 'text'],
     ] as const) {
-        const r = new Response(first === 'json' ? '{"a":1}' : 'payload');
-        await (r as unknown as Record<string, () => Promise<unknown>>)[first]!();
-        strictEqual(r.bodyUsed, true, `${first} must set bodyUsed`);
-        await rejects(
-            () => (r as unknown as Record<string, () => Promise<unknown>>)[second]!(),
-            TypeError,
-            `${first} then ${second} must reject with TypeError`,
-        );
+        const response = new Response('{"key":1}');
+        await response[first]();
+        strictEqual(response.bodyUsed, true);
+        await rejects(response[second](), TypeError);
     }
 });
