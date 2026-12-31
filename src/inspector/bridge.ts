@@ -244,7 +244,14 @@ export function installInspectorBridge(options: InspectorBridgeInstallOptions): 
 			const entry: ContextRegistration = { options: contextOptions, handle: null, disposed: false }
 			contexts.push(entry)
 			const mounted = current()
-			if (mounted) entry.handle = mounted.registerContext(contextOptions)
+			if (mounted) {
+				try {
+					entry.handle = mounted.registerContext(contextOptions)
+				} catch (error) {
+					contexts.pop()
+					throw error
+				}
+			}
 			return {
 				get id() { return requireContextHandle(entry).id },
 				get uniqueId() { return requireContextHandle(entry).uniqueId },
@@ -274,7 +281,14 @@ export function installInspectorBridge(options: InspectorBridgeInstallOptions): 
 			const entry: DomainRegistration = { name, commands, onDetach, handle: null, disposed: false }
 			domains.push(entry)
 			const mounted = current()
-			if (mounted) entry.handle = mounted.registerDomain(name, commands, onDetach)
+			if (mounted) {
+				try {
+					entry.handle = mounted.registerDomain(name, commands, onDetach)
+				} catch (error) {
+					domains.pop()
+					throw error
+				}
+			}
 			return {
 				emit(event: string, params?: Record<string, unknown>, sessionId?: string): boolean {
 					if (entry.disposed) return false
