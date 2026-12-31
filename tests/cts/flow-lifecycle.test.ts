@@ -1,5 +1,6 @@
-import { deepStrictEqual, rejects, strictEqual } from 'node:assert';
-import { runAsync, StepType, type Flow } from '../../cts/src/flow.ts';
+import { deepStrictEqual, ok, rejects, strictEqual } from 'node:assert';
+import { expectFetch, runAsync, StepType, type Flow, type ProgressCallback } from '../../cts/src/flow.ts';
+import { withTimeout } from '../_helpers/timeout.ts';
 
 function* ticks(count: number): Flow<void> {
     for (let i = 0; i < count; i++) {
@@ -78,4 +79,52 @@ Deno.test('cts flow: successful batches honor their concurrency limit and finish
     strictEqual(peak, 2);
     strictEqual(active, 0);
     deepStrictEqual(finished, [0, 1, 2, 3, 4]);
+});
+
+Deno.test({ name: 'cts flow: concurrent and sequential fetches report transfer-local byte deltas', timeout: 10000 }, async () => {
+    const sizes = [65536, 4096];
+    const server = Deno.serve({ hostname: '127.0.0.1', port: 0 }, request => {
+        const size = sizes[Number(new URL(request.url).pathname.slice(1))]!;
+        let remaining = size;
+        return new Response(new ReadableStream({
+            async pull(controller) {
+                await new Promise(resolve => setTimeout(resolve, 10));
+                if (remaining === 0) {
+                    controller.close();
+                    return;
+                }
+                const length = Math.min(remaining, 2048);
+                remaining -= length;
+                controller.enqueue(new Uint8Array(length));
+            },
+        }), { headers: { 'content-length': String(size) } });
+    });
+    let received = 0;
+    let updates = 0;
+    const onProgress: ProgressCallback = (done, total, delta) => {
+        ok(done >= 0 && total >= 0);
+        ok(delta !== undefined && delta >= 0);
+        received += delta;
+        updates++;
+    };
+    function* download(index: number): Flow<void> {
+        const response = expectFetch(yield {
+            type: StepType.NET_FETCH, url: `http://127.0.0.1:${server.addr.port}/${index}`,
+            timeout: 3000, onProgress,
+        });
+        strictEqual(response.status, 200);
+        strictEqual(response.body.byteLength, sizes[index]);
+    }
+    function* downloads(): Flow<void> {
+        yield { type: StepType.FLOW_ALL, flows: [download(0), download(1)], concurrency: 2 };
+        strictEqual(received, sizes[0]! + sizes[1]!);
+        yield* download(1);
+    }
+    try {
+        await withTimeout(runAsync(downloads()), 6000, 'flow progress downloads');
+        strictEqual(received, sizes[0]! + sizes[1]! * 2);
+        ok(updates > 3);
+    } finally {
+        await withTimeout(server.shutdown(), 1000, 'flow progress server shutdown');
+    }
 });

@@ -10,6 +10,8 @@ test('TTY progress retains setup phases completed between paint ticks', async ()
     let paint;
     let output = '';
     let tty = true;
+    let now = 0;
+    const Clock = class extends Date { static now() { return now; } };
     const native = {
         os: { STDOUT_FILENO: 1, guessHandle: () => tty ? 'tty' : 'file' },
         engine: { encodeString: value => Buffer.from(value) },
@@ -47,6 +49,7 @@ test('TTY progress retains setup phases completed between paint ticks', async ()
         module,
         exports: module.exports,
         Buffer,
+        Date: Clock,
         __test_use__: name => native[name],
     });
 
@@ -76,13 +79,52 @@ test('TTY progress retains setup phases completed between paint ticks', async ()
     assert.ok(collapsedFrame.includes('✓ Polyfills · 4 phases, 12 copied'), collapsedFrame);
     assert.equal(collapsedFrame.includes('✓ Node ·'), false, collapsedFrame);
 
-    progress.onDownloadProgress('download')(10, 10);
+    now = 600;
+    progress.onDownloadProgress('download')(6000, 12000);
+    paint();
+    assert.ok(stripVTControlCharacters(output).includes('10000 B/s'), output);
     progress.finishTask('download');
     paint();
     const downloadFrame = stripVTControlCharacters(output);
     assert.ok(downloadFrame.includes('downloaded 1'), downloadFrame);
     assert.ok(downloadFrame.includes('✓ fetch download'), downloadFrame);
     assert.ok(downloadFrame.includes('✓ Polyfills · 4 phases'), downloadFrame);
+    const nextDownload = progress.onDownloadProgress('next-download');
+    now = 1200;
+    nextDownload(6000, 12000);
+    paint();
+    assert.ok(stripVTControlCharacters(output).includes('10000 B/s'), output);
+    now = 1800;
+    nextDownload(1200, 12000);
+    paint();
+    assert.ok(stripVTControlCharacters(output).includes('2000 B/s'), output);
+    now = 2400;
+    nextDownload(4200, 12000);
+    paint();
+    assert.ok(stripVTControlCharacters(output).includes('5000 B/s'), output);
+    const concurrentDownload = progress.onDownloadProgress('concurrent-download');
+    now = 2500;
+    concurrentDownload(100000, 200000, 100000);
+    now = 2600;
+    concurrentDownload(1000, 2000, 1000);
+    now = 2700;
+    concurrentDownload(100000, 200000, 0);
+    now = 3000;
+    concurrentDownload(1000, 2000, 0);
+    paint();
+    assert.ok(stripVTControlCharacters(output).includes(`${101000 / 0.6} B/s`), output);
+    now = 3100;
+    concurrentDownload(100000, 200000, 0);
+    now = 3200;
+    concurrentDownload(1000, 2000, 0);
+    now = 3300;
+    concurrentDownload(100000, 200000, 0);
+    now = 3600;
+    nextDownload(4200, 12000);
+    paint();
+    assert.equal(stripVTControlCharacters(output).includes(' B/s'), false, output);
+    progress.finishTask('concurrent-download');
+    progress.finishTask('next-download');
 
     for (let index = 0; index < 8; index++) progress.startResolve(`pending-${index}`);
     progress.startResolve('failed');
@@ -104,6 +146,8 @@ test('TTY progress retains setup phases completed between paint ticks', async ()
     assert.ok(emptyErrorFrame.includes('✗ empty error'), emptyErrorFrame);
     assert.equal(emptyErrorFrame.includes('✓ empty error'), false, emptyErrorFrame);
 
+    now = 3900;
+    progress.onDownloadProgress('pending-download')(1500, 3000);
     progress.pause();
     assert.equal(paint, undefined);
     progress.startResolve('after-pause');
@@ -112,6 +156,11 @@ test('TTY progress retains setup phases completed between paint ticks', async ()
     assert.ok(resumedFrame.includes('resolve after-pause'), resumedFrame);
     for (const label of labels) assert.equal(resumedFrame.includes(label), false, resumedFrame);
     assert.equal(resumedFrame.includes('offline'), false, resumedFrame);
+    assert.equal(resumedFrame.includes(' B/s'), false, resumedFrame);
+    now = 4500;
+    progress.onDownloadProgress('after-pause')(3000, 6000);
+    paint();
+    assert.ok(stripVTControlCharacters(output).includes('5000 B/s'), output);
 
     progress.stop();
     assert.equal(paint, undefined);
@@ -124,6 +173,7 @@ test('TTY progress retains setup phases completed between paint ticks', async ()
         module: pipedModule,
         exports: pipedModule.exports,
         Buffer,
+        Date: Clock,
         __test_use__: name => native[name],
     });
     const piped = new pipedModule.exports.PrecacheProgress(6, 'Precaching', true);
