@@ -1,6 +1,8 @@
-import { deepStrictEqual, strictEqual, throws } from 'node:assert';
+import { deepStrictEqual, ok, strictEqual, throws } from 'node:assert';
 import { Http2Session } from '../../cno/src/node/http2/session.ts';
+import { Http2Server } from '../../cno/src/node/http2/server.ts';
 import { getDefaultSettings } from '../../cno/src/node/http2/settings.ts';
+import type { ProtocolConnectionEvents } from '@cnojs/http/protocol';
 import { withTimeout } from '../_helpers/timeout.ts';
 
 function attach(session: Http2Session, events: string[]) {
@@ -16,12 +18,78 @@ function attach(session: Http2Session, events: string[]) {
             if (names.some(name => Reflect.get(settings, name) !== undefined)) configured.push(settings);
         },
     };
-    Reflect.set(session, 'conn', { session: native, close() {}, destroy() {} });
+    Reflect.set(session, 'conn', { session: native, on() {}, close() {}, destroy() {} });
     Reflect.get(session, 'onTransportAttached').call(session, false);
     session.on('localSettings', () => events.push('local'));
     session.on('remoteSettings', () => events.push('remote'));
     return { native, configured };
 }
+
+Deno.test('http2: server close drains every session before rethrowing observer errors', () => {
+    const server = new Http2Server();
+    const events: number[] = [];
+    const sessions = Reflect.get(server, 'sessions') as Set<{ close(): void }>;
+    sessions.add({ close() { events.push(1); throw undefined; } });
+    sessions.add({ close() { events.push(2); } });
+
+    throws(() => server.close(), error => error === undefined);
+    deepStrictEqual(events, [1, 2]);
+});
+
+Deno.test('http2: GOAWAY updates metadata and completes shutdown after throwing observers', async () => {
+    for (const code of [0, 0xffff_ffff]) {
+        for (const throwing of [false, true]) {
+            const session = new Http2Session(0);
+            const events: string[] = [];
+            const observerFailure = new Error('GOAWAY observer failed');
+            const handlers: Partial<ProtocolConnectionEvents> = {};
+            Reflect.set(session, 'conn', {
+                session: { localSettings: getDefaultSettings(), remoteSettings: getDefaultSettings() },
+                on(callbacks: Partial<ProtocolConnectionEvents>) { Object.assign(handlers, callbacks); },
+                beginDrain() { events.push('drain'); },
+                isClosed() { return false; },
+                destroy() { events.push('destroy'); session.onConnectionClosed(); },
+            });
+            Reflect.get(session, 'onTransportAttached').call(session, false);
+            strictEqual(session.goawayCode, 0);
+            strictEqual(session.goawayLastStreamID, 0);
+            session.on('goaway', (receivedCode, lastStreamId, opaqueData) => {
+                strictEqual(receivedCode, code);
+                strictEqual(lastStreamId, 7);
+                strictEqual(session.goawayCode, code);
+                strictEqual(session.goawayLastStreamID, 7);
+                strictEqual(session.closed, false);
+                strictEqual(session.destroyed, false);
+                ok(Buffer.isBuffer(opaqueData));
+                deepStrictEqual([...opaqueData], [0, 128, 255]);
+                events.push('goaway');
+                if (throwing) throw observerFailure;
+            });
+            session.on('error', error => {
+                strictEqual(error.code, 'ERR_HTTP2_SESSION_ERROR');
+                strictEqual(error.message, `Session closed with error code ${code}`);
+                strictEqual('errno' in error, false);
+                events.push('error');
+            });
+            const closed = Promise.withResolvers<void>();
+            session.on('close', () => { events.push('close'); closed.resolve(); });
+            const notify = () => handlers.onGoaway!(7, code, new Uint8Array([0, 128, 255]));
+            if (throwing) throws(notify, error => error === observerFailure);
+            else notify();
+            strictEqual(session.closed, true);
+            if (code === 0) {
+                deepStrictEqual(events, ['goaway', 'drain']);
+                session.onConnectionClosed();
+                await Promise.resolve();
+                deepStrictEqual(events, ['goaway', 'drain', 'close']);
+            } else {
+                await withTimeout(closed.promise, 1000, 'GOAWAY error notification');
+                deepStrictEqual(events, ['goaway', 'destroy', 'error', 'close']);
+            }
+            strictEqual(session.destroyed, true);
+        }
+    }
+});
 
 Deno.test({ name: 'http2: session timeout follows inbound and outbound activity', timeout: 5000 }, async () => {
     const session = new Http2Session(0);
@@ -99,6 +167,7 @@ Deno.test('http2: ping callbacks match ACK payloads and reject invalid lengths',
             get onping() { return onping; },
             set onping(value: typeof onping) { onping = value; },
         },
+        on() {},
         close() {},
         destroy() {},
     });
@@ -131,7 +200,7 @@ Deno.test('http2: closing a session cancels pings before close with only an erro
         configure() {},
         ping() {},
     };
-    Reflect.set(session, 'conn', { session: native, close() {}, destroy() {} });
+    Reflect.set(session, 'conn', { session: native, on() {}, close() {}, destroy() {} });
     Reflect.get(session, 'onTransportAttached').call(session, false);
 
     let callbackArgs: unknown[] | undefined;
@@ -154,6 +223,7 @@ Deno.test('http2: destroy during drain emits error before close', () => {
     const native = { localSettings: getDefaultSettings(), remoteSettings: getDefaultSettings(), configure() {}, ping() {} };
     const conn = {
         session: native,
+        on() {},
         beginDrain() {},
         isClosed() { return false; },
         destroy() { session.onConnectionClosed(); },
@@ -186,7 +256,7 @@ Deno.test('http2: destroy from close listener does not emit close twice', () => 
 Deno.test('http2: destroy from connection-close listener does not emit close twice', () => {
     const session = new Http2Session(0);
     const native = { localSettings: getDefaultSettings(), remoteSettings: getDefaultSettings(), configure() {}, ping() {} };
-    Reflect.set(session, 'conn', { session: native, close() {}, destroy() {} });
+    Reflect.set(session, 'conn', { session: native, on() {}, close() {}, destroy() {} });
     Reflect.get(session, 'onTransportAttached').call(session, false);
     let closeEvents = 0;
     session.on('close', () => {
@@ -203,6 +273,7 @@ Deno.test('http2: close still drains after a ping callback throws', async () => 
     let drainStarted = false;
     Reflect.set(session, 'conn', {
         session: { localSettings: getDefaultSettings(), remoteSettings: getDefaultSettings(), configure() {}, ping() {} },
+        on() {},
         beginDrain() { drainStarted = true; },
         isClosed() { return false; },
         close() {},
@@ -227,6 +298,7 @@ Deno.test('http2: close schedules callbacks when drain error listeners throw', a
     const events: string[] = [];
     Reflect.set(session, 'conn', {
         session: { localSettings: getDefaultSettings(), remoteSettings: getDefaultSettings(), configure() {}, ping() {} },
+        on() {},
         beginDrain() { throw transportFailure; },
         isClosed() { return false; },
         close() {},
@@ -264,6 +336,7 @@ for (const terminal of ['close', 'destroy'] as const) {
                 configure() {},
                 ping() {},
             },
+            on() {},
             close() { events.push('transport'); },
             destroy() { events.push('transport'); },
         });

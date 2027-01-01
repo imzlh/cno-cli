@@ -8,6 +8,7 @@ import { Http2ServerResponse } from '../../cno/src/node/http2/message.ts';
 import { ClientHttp2Stream, ServerHttp2Stream } from '../../cno/src/node/http2/stream.ts';
 import { attachServerSession } from '../../cno/src/node/http2/server.ts';
 import { takeTcpForH2, takeTlsForH2 } from '../../cno/src/node/http2/transport.ts';
+import { withTimeout } from '../_helpers/timeout';
 
 function rawTransport(events: string[]) {
     return {
@@ -101,17 +102,22 @@ for (const throwing of [false, true]) {
     });
 }
 
+function openStream(server: boolean) {
+    const resets: number[] = [];
+    const protocol = new H2Stream({
+        resetStream(_id: number, code: number) {
+            resets.push(code);
+            protocol.acceptClose(code);
+        },
+    } as unknown as ConstructorParameters<typeof H2Stream>[0], 1, server);
+    protocol.acceptHeaders([[server ? ':method' : ':status', server ? 'POST' : '200']], 0);
+    return { protocol, resets };
+}
+
 Deno.test('http2: destroying attached streams resets the protocol once and settles pending input', async () => {
     for (const server of [false, true]) {
         for (const failure of [false, true]) {
-            const resets: number[] = [];
-            const protocol = new H2Stream({ session: {
-                reset(_id: number, code: number) {
-                    resets.push(code);
-                    protocol.acceptClose(code);
-                },
-            } } as unknown as ConstructorParameters<typeof H2Stream>[0], 1, server);
-            protocol.acceptHeaders([[server ? ':method' : ':status', server ? 'POST' : '200']], 0);
+            const { protocol, resets } = openStream(server);
             const input = protocol.bodyChunks().next();
             const endedInput = input.then(() => {}, () => {});
             const stream = server ? new ServerHttp2Stream(protocol) : new ClientHttp2Stream(protocol, 'POST');
@@ -122,7 +128,7 @@ Deno.test('http2: destroying attached streams resets the protocol once and settl
             stream.destroy(error);
             stream.destroy(error);
             stream.close(8);
-            await Promise.all([closed, endedInput]);
+            await withTimeout(Promise.all([closed, endedInput]), 1000, 'HTTP/2 stream destroy and body settlement');
             deepStrictEqual(resets, [failure ? 2 : 0]);
             deepStrictEqual(errors, error ? [error] : []);
             strictEqual(protocol.remoteEnded, true);
@@ -133,20 +139,13 @@ Deno.test('http2: destroying attached streams resets the protocol once and settl
 Deno.test('http2: explicit stream close preserves its reset code without resetting peer failures', async () => {
     for (const server of [false, true]) {
         for (const peerFailure of [false, true]) {
-            const resets: number[] = [];
-            const protocol = new H2Stream({ session: {
-                reset(_id: number, code: number) {
-                    resets.push(code);
-                    protocol.acceptClose(code);
-                },
-            } } as unknown as ConstructorParameters<typeof H2Stream>[0], 1, server);
-            protocol.acceptHeaders([[server ? ':method' : ':status', server ? 'POST' : '200']], 0);
+            const { protocol, resets } = openStream(server);
             const stream = server ? new ServerHttp2Stream(protocol) : new ClientHttp2Stream(protocol, 'POST');
             stream.on('error', () => {});
             const closed = new Promise<void>(resolve => stream.once('close', resolve));
             if (peerFailure) protocol.acceptClose(8);
             else stream.close(8);
-            await closed;
+            await withTimeout(closed, 1000, 'HTTP/2 stream close');
             stream.close(0);
             deepStrictEqual(resets, peerFailure ? [] : [8]);
         }
@@ -243,6 +242,71 @@ Deno.test('http2: destroying an adopted TCP facade closes the transport once', a
     transport.close();
     await rejects(queued, { code: 'ECONNRESET' });
     deepStrictEqual(events, ['close']);
+});
+
+Deno.test('http2: adopted TLS can abort while close-notify waits on the transport', async () => {
+    const events: string[] = [];
+    const pending = Promise.withResolvers<number>();
+    const raw = rawTransport(events);
+    raw.write = () => { events.push('write'); return pending.promise; };
+    const underlying = new Socket();
+    underlying._tcp = raw;
+    const tls = {
+        _underlying: underlying,
+        _sslPipe: {
+            shutdown() { events.push('shutdown'); },
+            getOutput: () => new Uint8Array([1]).buffer,
+        },
+        destroy() { events.push('destroy'); return this; },
+    } as unknown as TLSSocket;
+    const transport = takeTlsForH2(tls);
+    try {
+        transport.close();
+        strictEqual(transport.closed, true);
+        strictEqual(tls._httpTransport, transport);
+        deepStrictEqual(events, ['shutdown', 'write']);
+        transport.destroy();
+        strictEqual(tls._httpTransport, undefined);
+        strictEqual(tls._underlying, null);
+        strictEqual(underlying.destroyed, true);
+        deepStrictEqual(events, ['shutdown', 'write', 'close', 'destroy']);
+        transport.destroy();
+        pending.resolve(1);
+        await Promise.resolve();
+        deepStrictEqual(events, ['shutdown', 'write', 'close', 'destroy']);
+    } finally {
+        pending.resolve(1);
+        transport.destroy();
+    }
+});
+
+Deno.test('http2: destroying a detached TLS facade still closes the raw transport', async () => {
+    const events: string[] = [];
+    const pending = Promise.withResolvers<number>();
+    const raw = rawTransport(events);
+    raw.write = () => { events.push('write'); return pending.promise; };
+    const underlying = new Socket();
+    underlying._tcp = raw;
+    const tls = {
+        _underlying: underlying,
+        _sslPipe: {
+            shutdown() { events.push('shutdown'); },
+            getOutput: () => new Uint8Array([1]).buffer,
+        },
+        destroy() { events.push('destroy'); return this; },
+    } as unknown as TLSSocket;
+    const transport = takeTlsForH2(tls);
+    try {
+        transport.close();
+        underlying.destroy();
+        transport.destroy();
+        pending.resolve(1);
+        await Promise.resolve();
+        deepStrictEqual(events, ['shutdown', 'write', 'close', 'destroy']);
+    } finally {
+        pending.resolve(1);
+        transport.destroy();
+    }
 });
 
 for (const wrapped of [false, true]) {

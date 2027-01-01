@@ -2,10 +2,10 @@
 import { deepStrictEqual, rejects, strictEqual, ok, throws } from 'node:assert';
 import { createServer } from '@cnojs/http/server';
 import { HttpVersion } from '@cnojs/http/protocol';
-import { h2Available, tryLoadH2 } from '@cnojs/http/h2-native';
+import { h2Available, tryLoadH2, type H2Settings } from '@cnojs/http/h2-native';
 import { connect as connectNet } from 'node:net';
 import * as http2 from 'node:http2';
-import { H2Connection } from '../../http/src/h2.ts';
+import { h2, H2Connection } from '../../http/src/h2.ts';
 import { Server as SourceServer } from '../../http/src/server.ts';
 import { TcpSocket } from '../../http/src/socket.ts';
 import { withTimeout } from '../_helpers/timeout.ts';
@@ -28,30 +28,61 @@ Deno.test('http h2: max concurrent streams validates the uint32 setting range', 
 });
 
 Deno.test({
-    name: 'http h2: server config advertises max concurrent streams',
+    name: 'http h2: invalid initial settings fail before listening',
+    ignore: !h2Available(),
+}, () => {
+    const create = (http2Settings: H2Settings) =>
+        createServer(() => {}, { port: 0, protocols: [HttpVersion.HTTP2], http2Settings });
+    for (const settings of [
+        { headerTableSize: 1.5 }, { maxConcurrentStreams: -1 }, { maxHeaderListSize: 2 ** 32 },
+        { initialWindowSize: 2 ** 31 }, { maxFrameSize: 16383 }, { maxFrameSize: 2 ** 24 }, { enablePush: true },
+    ]) throws(() => create(settings), RangeError);
+    throws(() => create({ customSettings: { 3: 1 } }), TypeError);
+    throws(() => create({ customSettings: { 42: -1 } }), TypeError);
+});
+
+Deno.test({
+    name: 'http h2: initial SETTINGS preserve defaults and prefer nested limits',
     ignore: !h2Available(),
     timeout: 10000,
 }, async () => {
-    const server = new SourceServer(async (_request, response) => {
-        await response.end('ok');
-    }, {
-        hostname: '127.0.0.1',
-        port: 0,
-        protocols: [HttpVersion.HTTP2],
-        maxConcurrentStreams: 7,
-    });
-    let session: ReturnType<typeof http2.connect> | undefined;
-    try {
-        server.listen();
-        await server.acceptLoop();
-        const address = server.address();
-        ok(address && 'port' in address);
-        const activeSession = session = http2.connect(`http://127.0.0.1:${address.port}`);
-        const [settings] = await withTimeout(once(activeSession, 'remoteSettings'), 2000, 'server SETTINGS');
-        strictEqual(settings.maxConcurrentStreams, 7);
-    } finally {
-        session?.destroy();
-        await server.shutdown();
+    const customSettings = { 61441: 41 };
+    for (const http2Settings of [undefined, {
+        headerTableSize: 8192,
+        enablePush: false,
+        enableConnectProtocol: true,
+        maxConcurrentStreams: 11,
+        initialWindowSize: 1 << 20,
+        maxFrameSize: 32768,
+        maxHeaderListSize: 32768,
+        customSettings,
+    }]) {
+        const server = createServer((_request, response) => response.end('ok'), {
+            hostname: '127.0.0.1', port: 0, protocols: [HttpVersion.HTTP2],
+            maxConcurrentStreams: 7, http2Settings,
+        });
+        if (http2Settings) customSettings[61441] = 42;
+        let session: ReturnType<typeof http2.connect> | undefined;
+        try {
+            server.listen();
+            await server.acceptLoop();
+            session = http2.connect(`http://127.0.0.1:${server.config.port}`);
+            await withTimeout(once(session, 'remoteSettings'), 2000, 'server SETTINGS');
+            const settings = session.remoteSettings;
+            strictEqual(settings.maxConcurrentStreams, http2Settings ? 11 : 7);
+            strictEqual(settings.maxHeaderListSize, http2Settings ? 32768 : 65535);
+            if (http2Settings) {
+                strictEqual(settings.headerTableSize, 8192);
+                strictEqual(settings.enablePush, false);
+                strictEqual(settings.enableConnectProtocol, true);
+                strictEqual(settings.initialWindowSize, 1 << 20);
+                strictEqual(settings.maxFrameSize, 32768);
+                strictEqual(settings.customSettings?.[61441], 41);
+            }
+        } finally {
+            session?.destroy();
+            await server.shutdown();
+        }
     }
 });
 
@@ -88,6 +119,7 @@ Deno.test({
         session.onClientHeaders = (stream, _headers, ended) => {
             if (ended) endedInHeaders.add(stream.id);
         };
+        session.start();
         const request = (path: string, method = 'GET') => session.request([
             [':method', method], [':path', path], [':scheme', 'http'], [':authority', 'localhost'],
         ], true);
@@ -117,6 +149,69 @@ Deno.test({
 });
 
 Deno.test({
+    name: 'http h2: trailing headers follow all DATA in both directions, including empty bodies',
+    ignore: !h2Available(),
+    timeout: 15000,
+}, async () => {
+    const payload = Buffer.alloc((1 << 20) + 13, 0x61);
+    payload[0] = 0x62;
+    const server = new SourceServer(async (request, response) => {
+        const trailers = request.trailers!;
+        deepStrictEqual(trailers, []);
+        let received = 0;
+        while (request.body) {
+            const chunk = await request.body();
+            if (!chunk) break;
+            received += chunk.byteLength;
+        }
+        await response.writeHead(103, '', [['link', '</hint>']]);
+        await response.writeHead(200, '', [['x-meta', 'response']]);
+        const endHeaders: [string, string][] = [...trailers, ['X-Bytes', String(received)]];
+        if (!received) return response.end(undefined, endHeaders);
+        await Promise.all([response.write(payload.subarray(0, 1)), response.end(payload.subarray(1), endHeaders)]);
+    }, { hostname: '127.0.0.1', port: 0, protocols: [HttpVersion.HTTP2] });
+    const tcp = new streams.TCP();
+    let client: H2Connection | undefined;
+    try {
+        server.listen();
+        await server.acceptLoop();
+        await tcp.connect({ ip: '127.0.0.1', port: server.config.port });
+        client = new H2Connection(new TcpSocket(tcp), false, false);
+        client.start();
+        for (const body of [null, payload]) {
+            let pending = body;
+            const response = await h2.client.request(client, {
+                method: 'POST', url: '/', httpVersion: '2.0',
+                headers: [['host', 'local'], ['x-meta', 'request']],
+                trailers: [['X-Meta', 'first'], ['x-meta', 'second']],
+                body: body && (async () => { const chunk = pending; pending = null; return chunk; }),
+            });
+            strictEqual(response.status, 200);
+            deepStrictEqual(response.headers, [['x-meta', 'response']]);
+            if (body) ok(response.body && body.equals(response.body));
+            else strictEqual(response.body, null);
+            deepStrictEqual(response.trailers, [
+                ['x-meta', 'first'], ['x-meta', 'second'], ['x-bytes', String(body?.byteLength ?? 0)],
+            ]);
+        }
+        const stream = client.request([
+            [':method', 'POST'], [':path', '/'], [':scheme', 'http'], [':authority', 'local'],
+        ]);
+        await Promise.all([
+            stream.writeData(payload), stream.end(undefined, [['x-last', 'yes']]),
+            rejects(stream.writeData(payload), /already ended/),
+        ]);
+        strictEqual(stream.localEnded, true);
+        const message = await stream.readMessage();
+        deepStrictEqual(message.trailers, [['x-last', 'yes'], ['x-bytes', String(payload.byteLength)]]);
+    } finally {
+        if (client) client.destroy();
+        else tcp.close();
+        await server.shutdown();
+    }
+});
+
+Deno.test({
     name: 'http h2: unread upload is flow-controlled without blocking sibling streams',
     ignore: !h2Available(),
     timeout: 30000,
@@ -137,7 +232,13 @@ Deno.test({
             await response.end(String(received));
             return;
         }
-        await response.end('sibling');
+        let received = 0;
+        while (request.body) {
+            const chunk = await request.body();
+            if (chunk === null) break;
+            received += chunk.byteLength;
+        }
+        await response.end(String(received));
     }, { hostname: '127.0.0.1', port: 0, protocols: [HttpVersion.HTTP2] });
     let session: ReturnType<typeof http2.connect> | undefined;
     try {
@@ -171,10 +272,11 @@ Deno.test({
         await new Promise(resolve => setTimeout(resolve, 50));
         strictEqual(sendingFinished, false, 'unread upload must exhaust its stream window');
 
-        const sibling = activeSession.request({ ':method': 'GET', ':path': '/sibling' });
+        const sibling = activeSession.request({ ':method': 'POST', ':path': '/sibling' });
         const siblingBody = collect(sibling);
-        sibling.end();
-        strictEqual(await siblingBody, 'sibling');
+        const siblingPayload = Buffer.alloc(128 * 1024, 0x62);
+        sibling.end(siblingPayload);
+        strictEqual(await withTimeout(siblingBody, 3000, 'sibling upload while another body is paused'), String(siblingPayload.byteLength));
 
         release.resolve();
         await sending;
@@ -597,6 +699,7 @@ Deno.test({
             await tcp.connect({ ip: '127.0.0.1', port: address.port });
             const socket = new TcpSocket(tcp);
             const session = client = new H2Connection(socket, false, false);
+            session.start();
             const request = (path: string) => session.request([
                 [':method', 'GET'], [':path', path], [':scheme', 'http'], [':authority', 'local'],
             ], true);
@@ -627,6 +730,191 @@ Deno.test({
             else tcp.close();
             await server.shutdown();
         }
+    }
+});
+
+Deno.test({
+    name: 'http h2: keep-alive expiry waits for every active exchange and closes with GOAWAY',
+    ignore: !h2Available(),
+    timeout: 10000,
+}, async () => {
+    const slowStarted = Promise.withResolvers<void>();
+    const uploadStarted = Promise.withResolvers<void>();
+    const releaseSlow = Promise.withResolvers<void>();
+    const server = new SourceServer(async (request, response) => {
+        if (request.url === '/slow') {
+            slowStarted.resolve();
+            await releaseSlow.promise;
+            await response.end('slow-complete');
+            return;
+        }
+        if (request.url === '/upload') {
+            uploadStarted.resolve();
+            let received = 0;
+            while (request.body) {
+                const chunk = await request.body();
+                if (chunk === null) break;
+                received += chunk.byteLength;
+            }
+            await response.end(String(received));
+            return;
+        }
+        await response.end('ready');
+    }, {
+        hostname: '127.0.0.1', port: 0, protocols: [HttpVersion.HTTP2],
+        keepAliveTimeout: 100, requestTimeout: 0,
+    });
+    const tcp = new streams.TCP();
+    const goaway: number[] = [];
+    const clientClosed = Promise.withResolvers<void>();
+    let client: H2Connection | undefined;
+    try {
+        server.listen();
+        await server.acceptLoop();
+        await tcp.connect({ ip: '127.0.0.1', port: server.config.port });
+        const session = client = new H2Connection(new TcpSocket(tcp), false, false);
+        session.on({
+            onGoaway: (_lastStreamId, errorCode) => { goaway.push(errorCode); },
+            onClose: clientClosed.resolve,
+        });
+        session.start();
+        const request = (path: string, endStream = true) => session.request([
+            [':method', endStream ? 'GET' : 'POST'], [':path', path],
+            [':scheme', 'http'], [':authority', 'local'],
+        ], endStream);
+        await new Promise(resolve => setTimeout(resolve, 240));
+        strictEqual(server.connectionCount, 1, 'keep-alive does not replace the first-request policy');
+        const initial = await withTimeout(request('/').readMessage(), 1000, 'first request');
+        ok('status' in initial && initial.body);
+        strictEqual(new TextDecoder().decode(initial.body), 'ready');
+
+        const slow = request('/slow');
+        const upload = request('/upload', false);
+        await upload.writeData(new Uint8Array([1]));
+        await withTimeout(Promise.all([slowStarted.promise, uploadStarted.promise]), 1000, 'active requests');
+        await new Promise(resolve => setTimeout(resolve, 240));
+        strictEqual(server.connectionCount, 1, 'slow response and upload are not idle');
+        deepStrictEqual(goaway, []);
+
+        releaseSlow.resolve();
+        const completedSlow = await withTimeout(slow.readMessage(), 1000, 'slow response');
+        ok('status' in completedSlow && completedSlow.body);
+        strictEqual(new TextDecoder().decode(completedSlow.body), 'slow-complete');
+        await new Promise(resolve => setTimeout(resolve, 240));
+        strictEqual(server.connectionCount, 1, 'the remaining upload still owns its connection');
+        deepStrictEqual(goaway, []);
+
+        const [, completedUpload] = await withTimeout(Promise.all([
+            upload.end(new Uint8Array([2])), upload.readMessage(),
+        ]), 1000, 'upload response');
+        ok('status' in completedUpload && completedUpload.body);
+        strictEqual(new TextDecoder().decode(completedUpload.body), '2');
+        await withTimeout(Promise.all([server.whenConnectionsClosed(), clientClosed.promise]), 1500, 'idle HTTP/2 connection');
+        deepStrictEqual(goaway, [0]);
+        strictEqual(server.connectionCount, 0);
+    } finally {
+        releaseSlow.resolve();
+        if (client) client.destroy();
+        else tcp.close();
+        await server.shutdown();
+    }
+});
+
+Deno.test({
+    name: 'http h2: new HEADERS suspend keep-alive expiry before the header block completes',
+    ignore: !h2Available(),
+    timeout: 10000,
+}, async () => {
+    let handled = 0;
+    const server = new SourceServer((_request, response) => {
+        handled++;
+        return response.end('complete');
+    }, {
+        hostname: '127.0.0.1', port: 0, protocols: [HttpVersion.HTTP2],
+        keepAliveTimeout: 150, headersTimeout: 1500, requestTimeout: 0,
+    });
+    const partialSent = Promise.withResolvers<void>();
+    const releaseHeaders = Promise.withResolvers<void>();
+    const tcp = new streams.TCP();
+    let client: H2Connection | undefined;
+    let delayedHead: Uint8Array<ArrayBuffer> | undefined;
+    let splitHeaders = false;
+    try {
+        server.listen();
+        await server.acceptLoop();
+        await tcp.connect({ ip: '127.0.0.1', port: server.config.port });
+        const socket = new TcpSocket(tcp);
+        const write = socket.write.bind(socket);
+        socket.write = async bytes => {
+            if (splitHeaders && bytes[3] === 1) {
+                splitHeaders = false;
+                delayedHead = bytes.slice(11);
+                await write(bytes.subarray(0, 11));
+                partialSent.resolve();
+                await releaseHeaders.promise;
+                return;
+            }
+            await write(bytes);
+        };
+        const session = client = new H2Connection(socket, false, false);
+        session.start();
+        const request = () => session.request([
+            [':method', 'GET'], [':path', '/'], [':scheme', 'http'], [':authority', 'local'],
+        ], true);
+        await withTimeout(request().readMessage(), 1000, 'initial HTTP/2 response');
+        await new Promise(resolve => setTimeout(resolve, 40));
+        splitHeaders = true;
+        const second = request();
+        await withTimeout(partialSent.promise, 1000, 'partial initial HEADERS');
+        ok(delayedHead?.byteLength);
+        await new Promise(resolve => setTimeout(resolve, 360));
+        strictEqual(handled, 1, 'partial headers do not dispatch a request');
+        strictEqual(server.connectionCount, 1, 'partial HEADERS use the header deadline instead of keep-alive');
+        await write(delayedHead);
+        releaseHeaders.resolve();
+        const response = await withTimeout(second.readMessage(), 1000, 'completed partial HEADERS');
+        ok('status' in response && response.body);
+        strictEqual(new TextDecoder().decode(response.body), 'complete');
+        strictEqual(handled, 2);
+        await withTimeout(server.whenConnectionsClosed(), 1500, 'idle after the completed partial HEADERS');
+    } finally {
+        releaseHeaders.resolve();
+        if (client) client.destroy();
+        else tcp.close();
+        await server.shutdown();
+    }
+});
+
+Deno.test({
+    name: 'http h2: zero keep-alive timeout preserves an idle connection for reuse',
+    ignore: !h2Available(),
+    timeout: 10000,
+}, async () => {
+    const server = new SourceServer((_request, response) => response.end('reused'), {
+        hostname: '127.0.0.1', port: 0, protocols: [HttpVersion.HTTP2], keepAliveTimeout: 0,
+    });
+    const tcp = new streams.TCP();
+    let client: H2Connection | undefined;
+    try {
+        server.listen();
+        await server.acceptLoop();
+        await tcp.connect({ ip: '127.0.0.1', port: server.config.port });
+        const session = client = new H2Connection(new TcpSocket(tcp), false, false);
+        session.start();
+        for (let index = 0; index < 2; index++) {
+            if (index) await new Promise(resolve => setTimeout(resolve, 240));
+            const request = session.request([
+                [':method', 'GET'], [':path', '/'], [':scheme', 'http'], [':authority', 'local'],
+            ], true);
+            const response = await withTimeout(request.readMessage(), 1000, 'request with disabled keep-alive timeout');
+            ok('status' in response && response.body);
+            strictEqual(new TextDecoder().decode(response.body), 'reused');
+            strictEqual(server.connectionCount, 1);
+        }
+    } finally {
+        if (client) client.destroy();
+        else tcp.close();
+        await server.shutdown();
     }
 });
 

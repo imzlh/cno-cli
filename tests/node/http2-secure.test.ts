@@ -5,6 +5,7 @@ import { strictEqual, ok, throws } from 'node:assert';
 import * as http2 from 'node:http2';
 import * as tls from 'node:tls';
 import { h2Available, __forceH2Unavailable } from '@cnojs/http/h2-native';
+import { withTimeout } from '../_helpers/timeout.ts';
 import { closeServer, once } from './http2-fixture.ts';
 
 const ssl = import.meta.use('ssl');
@@ -81,6 +82,45 @@ Deno.test({
 });
 
 Deno.test({
+    name: 'http2: destroying an attached TLS socket closes both sessions',
+    ignore: !h2Available(),
+    timeout: 20000,
+}, async () => {
+    const { cert, key } = ssl.createSelfSignedCert({ commonName: '127.0.0.1', days: 1 });
+    const server = http2.createSecureServer({ cert, key, ALPNProtocols: ['h2'] });
+    let client: http2.ClientHttp2Session | undefined;
+    try {
+        await new Promise<void>((resolve, reject) => {
+            server.once('error', reject);
+            server.listen(0, '127.0.0.1', resolve);
+        });
+        const address = server.address();
+        ok(address && typeof address === 'object' && 'port' in address);
+        for (const owner of ['server', 'client'] as const) {
+            const accepted = once<[http2.ServerHttp2Session]>(server, 'session');
+            client = http2.connect('https://127.0.0.1:' + (address as { port: number }).port, {
+                rejectUnauthorized: false,
+                ALPNProtocols: ['h2'],
+            });
+            client.on('error', () => {});
+            await once(client, 'connect');
+            const [serverSession] = await accepted;
+            const serverClosed = once<[]>(serverSession, 'close');
+            const clientClosed = once<[]>(client, 'close');
+            if (owner === 'server') serverSession.socket.destroy();
+            else client.socket.destroy();
+            await Promise.all([serverClosed, clientClosed]);
+            strictEqual(serverSession.closed, true);
+            strictEqual(client.closed, true);
+            client = undefined;
+        }
+    } finally {
+        client?.destroy();
+        await closeServer(server);
+    }
+});
+
+Deno.test({
     name: 'http2: custom TLS connection attaches after secureConnect has already fired',
     ignore: !h2Available(),
     timeout: 20000,
@@ -131,6 +171,75 @@ Deno.test({
     } finally {
         session?.destroy();
         socket?.destroy();
+        await closeServer(server);
+    }
+});
+
+Deno.test({
+    name: 'http2: secure server close drains an active response',
+    ignore: !h2Available(),
+    timeout: 20000,
+}, async () => {
+    const { cert, key } = ssl.createSelfSignedCert({ commonName: '127.0.0.1', days: 1 });
+    const body = 'secure-h2-drain-' + 'x'.repeat(256 * 1024);
+    const server = http2.createSecureServer({ cert, key, ALPNProtocols: ['h2'] });
+    const streamReady = once<[{
+        respond(headers: Record<string, unknown>): void;
+        end(data?: string): void;
+    }]>(server, 'stream');
+    let session: http2.ClientHttp2Session | undefined;
+    try {
+        await new Promise<void>((resolve, reject) => {
+            server.once('error', reject);
+            server.listen(0, '127.0.0.1', resolve);
+        });
+        const address = server.address();
+        ok(address && typeof address === 'object' && 'port' in address);
+        const port = (address as { port: number }).port;
+        session = http2.connect(`https://127.0.0.1:${port}`, {
+            rejectUnauthorized: false,
+            ALPNProtocols: ['h2'],
+        });
+        await once(session, 'connect');
+
+        const request = session.request({
+            ':method': 'GET',
+            ':path': '/drain',
+            ':scheme': 'https',
+            ':authority': `127.0.0.1:${port}`,
+        });
+        const chunks: Buffer[] = [];
+        let responseHeaders = false;
+        const ended = new Promise<void>((resolve, reject) => {
+            request.once('response', () => { responseHeaders = true; });
+            request.on('data', chunk => chunks.push(Buffer.from(chunk)));
+            request.once('end', resolve);
+            request.once('error', reject);
+        });
+
+        const [stream] = await streamReady;
+        stream.respond({ ':status': 200, 'content-length': String(Buffer.byteLength(body)) });
+        await new Promise<void>(resolve => queueMicrotask(resolve));
+        const goaway = once<[number, number, Buffer | null]>(session, 'goaway');
+        const closeDone = new Promise<void>((resolve, reject) => {
+            server.close(error => error ? reject(error) : resolve());
+        });
+        const [code, lastStreamId, data] = await withTimeout(goaway, 3000, 'TLS GOAWAY delivery');
+        strictEqual(code, 0);
+        strictEqual(lastStreamId, request.id);
+        strictEqual(data, null);
+        strictEqual(session.goawayCode, code);
+        strictEqual(session.goawayLastStreamID, lastStreamId);
+        strictEqual(session.closed, true);
+        strictEqual(session.destroyed, false);
+        stream.end(body);
+
+        await ended;
+        strictEqual(responseHeaders, true);
+        strictEqual(Buffer.concat(chunks).toString(), body);
+        await closeDone;
+    } finally {
+        session?.destroy();
         await closeServer(server);
     }
 });

@@ -2,12 +2,14 @@
  * Real HTTP/2 (nghttp2) round-trip via node:http2 createServer + connect (h2c).
  */
 import { strictEqual, ok, deepStrictEqual, throws } from 'node:assert';
+import { Buffer } from 'node:buffer';
 import * as http2 from 'node:http2';
 import * as net from 'node:net';
 import { H2Stream } from '@cnojs/http/h2';
 import { h2Available, __forceH2Unavailable } from '@cnojs/http/h2-native';
 import { ClientHttp2Session } from '../../cno/src/node/http2/session.ts';
 import { listenPort } from '../_helpers/network';
+import { withTimeout } from '../_helpers/timeout.ts';
 import { closeServer, once } from './http2-fixture.ts';
 
 Deno.test({
@@ -107,6 +109,125 @@ Deno.test({
         strictEqual(activeSession.destroyed, true);
     } finally {
         session?.destroy();
+        await closeServer(server);
+    }
+});
+
+Deno.test({
+    name: 'http2: peer GOAWAY preserves metadata and drains accepted streams in both directions',
+    ignore: !h2Available(),
+    timeout: 15000,
+}, async () => {
+    for (const sender of ['server', 'client'] as const) {
+        const server = http2.createServer();
+        let client: http2.ClientHttp2Session | undefined;
+        let serverSession: http2.ServerHttp2Session | undefined;
+        try {
+            const accepted = once<[http2.ServerHttp2Session]>(server, 'session');
+            const incoming = once<[http2.ServerHttp2Stream]>(server, 'stream');
+            const port = await listenPort(server);
+            client = http2.connect(`http://127.0.0.1:${port}`);
+            await withTimeout(once(client, 'connect'), 2000, 'GOAWAY client connect');
+            [serverSession] = await withTimeout(accepted, 2000, 'GOAWAY server session');
+            const receiver = sender === 'server' ? client : serverSession;
+            strictEqual(receiver.goawayCode, 0);
+            strictEqual(receiver.goawayLastStreamID, 0);
+            const records: Array<[number, number, Buffer | null, number, number]> = [];
+            const metadata = Promise.withResolvers<void>();
+            receiver.on('goaway', (code: number, lastStreamId: number, data: Buffer | null) => {
+                records.push([code, lastStreamId, data, receiver.goawayCode, receiver.goawayLastStreamID]);
+                if (records.length === 2) metadata.resolve();
+            });
+            const request = client.request({ ':path': '/goaway-drain' });
+            const chunks: Buffer[] = [];
+            const body = new Promise<void>((resolve, reject) => {
+                request.on('data', chunk => chunks.push(Buffer.from(chunk)));
+                request.once('end', resolve);
+                request.once('error', reject);
+            });
+            void body.catch(metadata.reject);
+            const [stream] = await withTimeout(incoming, 2000, 'GOAWAY request stream');
+            const receiverClosed = once(receiver, 'close');
+            stream.respond({ ':status': 200 });
+            stream.write('before-');
+            const native = Reflect.get(sender === 'server' ? serverSession : client, 'conn').session as CModuleExternalHTTP2.Session;
+            native.goaway(0, new Uint8Array([0, 255, 128]));
+            native.goaway(0);
+            await withTimeout(metadata.promise, 2000, 'GOAWAY metadata');
+            const lastStreamId = sender === 'server' ? stream.id : 0;
+            const [code, lastId, data, storedCode, storedLastId] = records[0]!;
+            deepStrictEqual([code, lastId, storedCode, storedLastId], [0, lastStreamId, 0, lastStreamId]);
+            ok(Buffer.isBuffer(data));
+            deepStrictEqual(Array.from(data!), [0, 255, 128]);
+            deepStrictEqual(records[1], [0, lastStreamId, null, 0, lastStreamId]);
+            strictEqual(receiver.closed, true);
+            strictEqual(receiver.destroyed, false);
+            if (sender === 'server') {
+                throws(() => client!.request({ ':path': '/too-late' }), { code: 'ERR_HTTP2_GOAWAY_SESSION' });
+            }
+            stream.end('after');
+            await withTimeout(Promise.all([body, receiverClosed]), 3000, 'GOAWAY response drain');
+            strictEqual(Buffer.concat(chunks).toString(), 'before-after');
+        } finally {
+            client?.destroy();
+            serverSession?.destroy();
+            await closeServer(server);
+        }
+    }
+});
+
+Deno.test({
+    name: 'http2: an unsigned peer GOAWAY error terminates streams before session error and close',
+    ignore: !h2Available(),
+    timeout: 10000,
+}, async () => {
+    const server = http2.createServer();
+    let client: http2.ClientHttp2Session | undefined;
+    let serverSession: http2.ServerHttp2Session | undefined;
+    try {
+        const accepted = once<[http2.ServerHttp2Session]>(server, 'session');
+        const incoming = once<[http2.ServerHttp2Stream]>(server, 'stream');
+        const port = await listenPort(server);
+        client = http2.connect(`http://127.0.0.1:${port}`);
+        const events: string[] = [];
+        const errors: Error[] = [];
+        let metadata: [number, number, Buffer, number, number] | undefined;
+        client.on('goaway', (code: number, lastStreamId: number, data: Buffer) => {
+            metadata = [code, lastStreamId, data, client!.goawayCode, client!.goawayLastStreamID];
+            events.push('goaway');
+        });
+        client.on('error', error => { errors.push(error); events.push('error'); });
+        client.on('close', () => events.push('close'));
+        const closed = once(client, 'close');
+        await withTimeout(once(client, 'connect'), 2000, 'GOAWAY error client connect');
+        [serverSession] = await withTimeout(accepted, 2000, 'GOAWAY error server session');
+        const request = client.request({ ':path': '/goaway-error' });
+        const streamErrors: Error[] = [];
+        request.on('error', error => { streamErrors.push(error); events.push('stream-error'); });
+        const [stream] = await withTimeout(incoming, 2000, 'GOAWAY error request stream');
+        stream.on('error', () => {});
+        const native = Reflect.get(serverSession, 'conn').session as CModuleExternalHTTP2.Session;
+        native.goaway(0xffff_ffff, new Uint8Array([0, 255]));
+        await withTimeout(closed, 3000, 'GOAWAY error close');
+        ok(metadata);
+        const [code, lastStreamId, data, storedCode, storedLastId] = metadata;
+        deepStrictEqual([code, lastStreamId, storedCode, storedLastId], [0xffff_ffff, 1, 0xffff_ffff, 1]);
+        ok(Buffer.isBuffer(data));
+        deepStrictEqual(Array.from(data), [0, 255]);
+        deepStrictEqual(events, ['goaway', 'stream-error', 'error', 'close']);
+        strictEqual(errors.length, 1);
+        strictEqual(streamErrors.length, 1);
+        for (const error of [...errors, ...streamErrors]) {
+            strictEqual(Reflect.get(error, 'code'), 'ERR_HTTP2_SESSION_ERROR');
+            strictEqual(error.message, 'Session closed with error code 4294967295');
+            strictEqual(Object.hasOwn(error, 'errno'), false);
+        }
+        strictEqual(client.goawayCode, 0xffff_ffff);
+        strictEqual(client.goawayLastStreamID, 1);
+        strictEqual(client.destroyed, true);
+    } finally {
+        client?.destroy();
+        serverSession?.destroy();
         await closeServer(server);
     }
 });
