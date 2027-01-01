@@ -207,6 +207,44 @@ Deno.test({
     }
 });
 
+Deno.test({
+    name: 'native h2: many interleaved stream sources submit in order',
+    ignore: !h2Available(),
+}, () => {
+    const h2 = requireH2();
+    const client = new h2.Session(false);
+    const server = new h2.Session(true);
+    const { drain } = wirePair(client, server);
+    const streamCount = 128;
+    const blockCount = 8;
+    const received = new Map<number, Uint8Array[]>();
+    server.onstream = streamId => {
+        server.respond(streamId, [[':status', '200']], false);
+        for (let block = 0; block < blockCount; block++) {
+            server.write(streamId, new Uint8Array([block]), block === blockCount - 1);
+        }
+    };
+    client.ondata = (streamId, chunk) => {
+        let blocks = received.get(streamId);
+        if (!blocks) received.set(streamId, blocks = []);
+        blocks.push(new Uint8Array(chunk));
+    };
+    try {
+        drain();
+        for (let index = 0; index < streamCount; index++) client.request(requestHeaders(), true);
+        drain();
+        strictEqual(received.size, streamCount);
+        for (const blocks of received.values()) {
+            const bytes = joinBytes(blocks);
+            strictEqual(bytes.byteLength, blockCount);
+            deepStrictEqual(bytes, Uint8Array.from({ length: blockCount }, (_, index) => index));
+        }
+    } finally {
+        client.destroy();
+        server.destroy();
+    }
+});
+
 Deno.test('h2 stream: queued DATA waits for its own frames before advancing', async () => {
     const submitted: Array<{ length: number; endStream: boolean }> = [];
     const Stream = h2.Stream as unknown as new (conn: unknown, id: number, isServer: boolean) => InstanceType<typeof h2.Stream>;
@@ -797,6 +835,41 @@ Deno.test({
         );
     } finally {
         session.destroy();
+    }
+});
+
+Deno.test({
+    name: 'native h2: terminal protocol errors stop input and queue GOAWAY',
+    ignore: !h2Available(),
+}, () => {
+    const h2 = requireH2();
+    const client = new h2.Session(false);
+    const server = new h2.Session(true);
+    const { drain, toClient } = wirePair(client, server);
+    try {
+        drain();
+        let threw = false;
+        try {
+            server.receive(new Uint8Array([0, 0, 0, h2.constants.DATA, 0, 0, 0, 0, 1]));
+        } catch {
+            threw = true;
+        }
+        strictEqual(threw, false);
+        strictEqual(server.wantRead, false);
+        strictEqual(server.wantWrite, false);
+        let goaway = false;
+        for (const chunk of toClient) {
+            for (let offset = 0; offset + 9 <= chunk.byteLength;) {
+                const length = (chunk[offset]! << 16) | (chunk[offset + 1]! << 8) | chunk[offset + 2]!;
+                if (chunk[offset + 3] === h2.constants.GOAWAY) goaway = true;
+                offset += 9 + length;
+                if (offset > chunk.byteLength) break;
+            }
+        }
+        strictEqual(goaway, true);
+    } finally {
+        client.destroy();
+        server.destroy();
     }
 });
 

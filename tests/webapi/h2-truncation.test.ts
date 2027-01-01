@@ -28,12 +28,11 @@ import * as http2 from 'node:http2';
 
 type Reset = { id: number; code: number | string };
 
-function stubConn(resets: Reset[] = [], consumed: number[] = [], released: number[] = []): unknown {
+function stubConn(resets: Reset[] = [], consumed: number[] = []): unknown {
     return {
         secure: false,
         resetStream(id: number, code: string) { resets.push({ id, code }); },
         consumeInput(_id: number, length: number) { consumed.push(length); },
-        releaseInputConnection(_length: number) { released.push(_length); },
         session: {
             respond() {}, write() {}, goaway() {}, destroy() {},
             reset(id: number, code: number) { resets.push({ id, code }); },
@@ -42,10 +41,10 @@ function stubConn(resets: Reset[] = [], consumed: number[] = [], released: numbe
 }
 
 function rawStream(
-    isServer: boolean, resets: Reset[] = [], id = 1, consumed: number[] = [], released: number[] = [],
+    isServer: boolean, resets: Reset[] = [], id = 1, consumed: number[] = [],
 ): H2Stream {
     const C = H2Stream as unknown as new (c: unknown, i: number, s: boolean) => H2Stream;
-    return new C(stubConn(resets, consumed, released), id, isServer);
+    return new C(stubConn(resets, consumed), id, isServer);
 }
 
 Deno.test('h2 stream: reset paths tolerate a destroyed native session', async () => {
@@ -139,18 +138,16 @@ Deno.test('h2 flow: streaming reads return credit only as chunks are consumed', 
     strictEqual((await body.next()).done, true);
 });
 
-Deno.test('h2 flow: clean close returns unread buffered credit once', async () => {
+Deno.test('h2 flow: clean close preserves unread bytes without returning stream credit', async () => {
     for (const reader of ['stream', 'buffer', 'message'] as const) {
         const consumed: number[] = [];
-        const released: number[] = [];
-        const stream = rawStream(true, [], 1, consumed, released);
+        const stream = rawStream(true, [], 1, consumed);
         stream.acceptHeaders([[':method', 'POST'], [':path', '/u'], ['content-length', '4']], 0);
         stream.acceptData(enc.encode('1234'), true);
         stream.acceptClose(0);
         stream.acceptClose(0);
 
         strictEqual(consumed.length, 0);
-        strictEqual(released.reduce((sum, length) => sum + length, 0), 4);
         if (reader === 'stream') {
             const body = stream.bodyChunks();
             const chunk = await body.next();
@@ -165,7 +162,6 @@ Deno.test('h2 flow: clean close returns unread buffered credit once', async () =
             strictEqual(await message.body!(), null);
         }
         stream.cancelBody();
-        strictEqual(released.reduce((sum, length) => sum + length, 0), 4);
         strictEqual(consumed.length, 0);
     }
 });
