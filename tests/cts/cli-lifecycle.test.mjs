@@ -159,7 +159,7 @@ test('REPL configures raw VT input and restores normal mode', async () => {
     assert.throws(() => editor.setTerminalMode(0), /TTY is closing/);
 });
 
-test('REPL file input does not create a terminal or set its mode', async () => {
+test('REPL file input finalizes plain tails without committing incomplete editor state', async () => {
     let terminals = 0;
     const native = {
         os: { STDIN_FILENO: 0, STDOUT_FILENO: 1, guessHandle: () => 'file' },
@@ -167,7 +167,26 @@ test('REPL file input does not create a terminal or set its mode', async () => {
         fs: {},
     };
     const { LineEditor } = await fixture('src/commands/repl/line-editor.ts', { __test_use__: name => native[name] });
-    new LineEditor({}, { tty: false });
+    const host = {
+        config: { ps1: '', ps2: '', colors: false, showTime: false },
+        multilineText: '', history: { resetCursor() {} },
+        print() {}, flush() {},
+    };
+    for (const [input, expected, editorMode = false] of [
+        ['', []],
+        ['1+1', ['1+1']],
+        ['1+\x1b[200~2\x1b[201~', ['1+2']],
+        ['1+1\x1b', []],
+        ['1+1\x1b[', []],
+        ['1+1\x1b[200~+2', []],
+        ['1+1\x11', []],
+        ['1+1', [], true],
+    ]) {
+        const editor = new LineEditor(host, { tty: false });
+        if (editorMode) editor.enterEditorMode();
+        assert.deepEqual(Array.from(editor.readInput(input)), []);
+        assert.deepEqual(Array.from(editor.readInput('', true)), expected, JSON.stringify({ input, editorMode }));
+    }
     assert.equal(terminals, 0);
 });
 
@@ -373,11 +392,16 @@ test('REPL preserves read ownership when stopRead fails', { timeout: 1000 }, asy
 for (const mode of ['file', 'tty']) {
     test(`REPL limits ${mode} input to one chunk during evaluation and reaches EOF`, { timeout: 1000 }, async t => {
         let release;
+        let releaseTail;
+        let notifyTailStarted;
         let evalCount = 0;
+        const submitted = [];
         const evaluation = new Promise(resolve => { release = resolve; });
+        const tailEvaluation = new Promise(resolve => { releaseTail = resolve; });
+        const tailStarted = new Promise(resolve => { notifyTailStarted = resolve; });
         const chunks = [
             new TextEncoder().encode('await slow()\n2+2\n'),
-            new TextEncoder().encode('1+1\n'),
+            Uint8Array.of(...new TextEncoder().encode('1+1\n3+3//'), 0xe2, 0x82),
         ];
         let reads = 0;
         class TTY {
@@ -406,9 +430,15 @@ for (const mode of ['file', 'tty']) {
             engine: {
                 encodeString: value => new TextEncoder().encode(value),
                 createEvaluation: () => ({
-                    run: () => ++evalCount === 1
-                        ? evaluation.then(() => ({ value: 1 }))
-                        : Promise.resolve({ value: 2 }),
+                    run(source) {
+                        submitted.push(source());
+                        if (++evalCount === 1) return evaluation.then(() => ({ value: 1 }));
+                        if (evalCount === 4) {
+                            notifyTailStarted();
+                            return tailEvaluation.then(() => ({ value: 2 }));
+                        }
+                        return Promise.resolve({ value: 2 });
+                    },
                     cancel() {},
                 }),
                 gc: { run() {} },
@@ -427,13 +457,23 @@ for (const mode of ['file', 'tty']) {
         const { CnoRepl } = await fixture('src/commands/repl/runner.ts', { __test_use__: name => native[name] });
         const repl = new CnoRepl({ history: { resetCursor() {}, append() {}, close() {} } });
         t.after(() => repl.cleanup());
-        const session = repl.start();
+        let finished = false;
+        const session = repl.start().then(() => { finished = true; });
         await new Promise(resolve => setImmediate(resolve));
         assert.equal(reads, 1, `${mode}: input must stop after the line whose evaluation is pending`);
         assert.equal(evalCount, 1, 'the next line in the same chunk must wait for evaluation');
         release();
+        if (mode === 'file') {
+            await tailStarted;
+            assert.equal(finished, false, 'EOF must wait for the unterminated tail evaluation');
+            assert.equal(reads, 3);
+            releaseTail();
+        }
         await session;
-        assert.equal(evalCount, 3, 'EOF must follow the last submitted line');
+        assert.equal(evalCount, mode === 'file' ? 4 : 3, 'TTY EOF must not submit unentered input');
+        assert.deepEqual(submitted, mode === 'file'
+            ? ['await slow()', '2+2', '1+1', '3+3//�']
+            : ['await slow()', '2+2', '1+1']);
         assert.equal(reads, 3, `${mode}: second chunk and EOF must be reachable after evaluation`);
     });
 }

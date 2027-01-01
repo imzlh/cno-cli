@@ -112,7 +112,7 @@ export class LineEditor {
         this.beginLine();
     }
 
-    *readInput(input: string): Generator<string | EditorAction> {
+    *readInput(input: string, eof = false): Generator<string | EditorAction> {
         let index = 0;
         while (index < input.length) {
             if (this.#pasteBuffer !== undefined) {
@@ -163,6 +163,11 @@ export class LineEditor {
             this.#lastCommand = key === '\t' && this.#cmd !== previous ? '' : key;
             if (result === undefined) this.render();
             else yield result;
+        }
+        if (eof && !this.#tty && this.#cmd && !this.#escBuffer && this.#pasteBuffer === undefined &&
+            !this.#quoteFlag && !this.#editorMode) {
+            const line = this.#submitLine();
+            if (line !== undefined) yield line;
         }
     }
 

@@ -189,9 +189,10 @@ export class CnoRepl implements LineEditorHost {
                 return;
             }
             this.#stopReading();
-            const input = res ? decoder.decode(res, { stream: true }) : null;
+            const eof = !res;
+            const input = res ? decoder.decode(res, { stream: true }) : decoder.decode();
             const pending = (this.#cmdQueue ?? Promise.resolve())
-                .then(() => this.#consumeInput(input))
+                .then(() => this.#consumeInput(input, eof))
                 .catch(reason => this.#printError(reason))
                 .finally(() => {
                     if (this.#cmdQueue !== pending) return;
@@ -203,10 +204,9 @@ export class CnoRepl implements LineEditorHost {
         this.#startReading();
     }
 
-    async #consumeInput(input: string | null): Promise<void> {
+    async #consumeInput(input: string, eof: boolean): Promise<void> {
         if (!this.#session) return;
-        if (input === null) return this.#finishInput();
-        for (const line of this.#editor.readInput(input)) {
+        for (const line of this.#editor.readInput(input, eof)) {
             if (line === EditorAction.Cancel) {
                 this.ctrlC();
                 continue;
@@ -224,6 +224,7 @@ export class CnoRepl implements LineEditorHost {
             if (!this.#session) return;
             this.#editor.beginLine();
         }
+        if (eof) this.#finishInput();
     }
 
     async #handleCommand(line: string): Promise<void> {

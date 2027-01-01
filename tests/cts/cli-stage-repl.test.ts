@@ -37,8 +37,8 @@ function readReplHistoryDb(home: string): string[] {
     try {
         const rows = db.prepare('SELECT line FROM history ORDER BY id ASC').all();
         return rows
-            .map((r: { line?: unknown }) => r.line)
-            .filter((l: unknown): l is string => typeof l === 'string' && l.length > 0);
+            .map((row: { line?: unknown }) => row.line)
+            .filter((line: unknown): line is string => typeof line === 'string');
     } finally {
         try { db.close(); } catch { /* */ }
     }
@@ -137,6 +137,52 @@ Deno.test({
 });
 
 Deno.test({
+    name: 'cli stage: repl consumes complete EOF tails once and preserves incomplete input',
+    timeout: 30000,
+}, async () => {
+    for (const scenario of [
+        {
+            name: 'await-tail',
+            lines: ['const eofValue: number = 41', 'await Promise.resolve("EOF-" + String((eofValue as number) + 1))'],
+            newline: false,
+            marker: 'EOF-42',
+            count: 1,
+        },
+        {
+            name: 'multiline-tail',
+            lines: ['if (true) {', 'console.log("EOF-MULTILINE")', '}'],
+            newline: false,
+            marker: 'EOF-MULTILINE',
+            count: 1,
+        },
+        {
+            name: 'newline',
+            lines: ['console.log("EOF-NEWLINE")'],
+            newline: true,
+            marker: 'EOF-NEWLINE',
+            count: 1,
+        },
+        {
+            name: 'incomplete-tail',
+            lines: ['if (true) {', 'console.log("EOF-INCOMPLETE")'],
+            newline: false,
+            marker: 'EOF-INCOMPLETE',
+            count: 0,
+        },
+    ]) {
+        await withTempDir(`cli-repl-eof-${scenario.name}`, async (root) => {
+            const input = scenario.lines.join('\n') + (scenario.newline ? '\n' : '');
+            const output = await runCnoWithInput(['repl'], input, root, replHistoryEnv(root), 6_000);
+            const diagnostic = `${scenario.name}: ${output.stdout}${output.stderr}`;
+            strictEqual(output.code, 0, diagnostic);
+            strictEqual(output.stdout.split(scenario.marker).length - 1, scenario.count, diagnostic);
+            ok(!diagnostic.includes('SyntaxError'), diagnostic);
+            deepStrictEqual(readReplHistoryDb(root), scenario.lines, diagnostic);
+        });
+    }
+});
+
+Deno.test({
     name: 'cli stage: repl survives a throw from a timer and keeps evaluating',
     timeout: 20000,
 }, async () => {
@@ -180,31 +226,40 @@ Deno.test({
 });
 
 Deno.test({
-    name: 'cli stage: repl supports .exit and .save like node',
+    name: 'cli stage: repl saves on EOF and stops at .exit before remaining input',
     timeout: 20000,
 }, async () => {
     await withTempDir('cli-repl-directives', async (root) => {
         const savePath = join(root, 'session.js');
         const output = await runCnoWithInput(
             ['repl'],
-            `const saved = 5\n.save ${savePath.replace(/\\/g, '/')}\n.exit\n`,
+            `const saved = 5\n.save ${savePath.replace(/\\/g, '/')}`,
             root,
             replHistoryEnv(root),
-            15_000,
+            6_000,
         );
         strictEqual(output.code, 0, output.stderr);
         const stdout = output.stdout;
         ok(!stdout.includes('Unknown directive'), stdout);
 
-        const saved = await Deno.readTextFile(savePath);
-        ok(saved.includes('const saved = 5'), saved);
-        ok(!saved.includes('.save'), saved);
-        ok(!saved.includes('.exit'), saved);
+        strictEqual(await Deno.readTextFile(savePath), 'const saved = 5\n');
+
+        const history = readReplHistoryDb(root);
+        const exiting = await runCnoWithInput(
+            ['repl'],
+            'const kept = 7\n.exit\nconsole.log("REPL-AFTER-EXIT")',
+            root,
+            replHistoryEnv(root),
+            6_000,
+        );
+        strictEqual(exiting.code, 0, exiting.stderr);
+        ok(!exiting.stdout.includes('REPL-AFTER-EXIT'), exiting.stdout);
+        deepStrictEqual(readReplHistoryDb(root), [...history, 'const kept = 7']);
     });
 });
 
 Deno.test({
-    name: 'cli stage: repl treats a detached POSIX terminal as EOF' + (python3SkipReason ? ' (' + python3SkipReason + ')' : ''),
+    name: 'cli stage: repl treats a detached POSIX terminal as EOF without submitting unentered input' + (python3SkipReason ? ' (' + python3SkipReason + ')' : ''),
     ignore: Deno.build.os === 'windows' || python3SkipReason !== undefined,
     timeout: 10000,
 }, async () => {
@@ -218,14 +273,16 @@ Deno.test({
             'try:',
             '    deadline = time.monotonic() + 4',
             '    ready = bytearray()',
-            '    while b"\\x1b[?2004h" not in ready:',
-            '        remaining = deadline - time.monotonic()',
-            '        if remaining <= 0 or not select.select([child.stdout], [], [], remaining)[0]:',
-            '            raise TimeoutError("REPL did not enable terminal input")',
-            '        chunk = os.read(child.stdout.fileno(), 4096)',
-            '        if not chunk:',
-            '            raise RuntimeError("REPL exited before terminal setup")',
-            '        ready.extend(chunk)',
+            `    for marker, payload in [(b"\\x1b[?2004h", b""), (b"//REPL-TAIL-READY", b'console.log("REPL-UNENTERED-" + "EXECUTED") //REPL-TAIL-READY')]:`,
+            '        if payload: os.write(master, payload)',
+            '        while marker not in ready:',
+            '            remaining = deadline - time.monotonic()',
+            '            if remaining <= 0 or not select.select([child.stdout], [], [], remaining)[0]:',
+            '                raise TimeoutError("REPL did not process terminal input")',
+            '            chunk = os.read(child.stdout.fileno(), 4096)',
+            '            if not chunk:',
+            '                raise RuntimeError("REPL exited before terminal input was processed")',
+            '            ready.extend(chunk)',
             '    os.close(master)',
             '    master = None',
             '    stdout, stderr = child.communicate(timeout=4)',
@@ -234,7 +291,7 @@ Deno.test({
             '    if child.poll() is None:',
             '        child.kill()',
             '        child.wait()',
-            'print(json.dumps({"code": child.returncode, "stdout": stdout.decode(errors="replace"), "stderr": stderr.decode(errors="replace")}))',
+            'print(json.dumps({"code": child.returncode, "stdout": (ready + stdout).decode(errors="replace"), "stderr": stderr.decode(errors="replace")}))',
         ].join('\n');
 
         const output = await new Deno.Command('python3', {
@@ -244,9 +301,11 @@ Deno.test({
         }).output();
 
         strictEqual(output.code, 0, decodeUtf8(output.stderr));
-        const result = JSON.parse(decodeUtf8(output.stdout)) as { code: number; stderr: string };
+        const result = JSON.parse(decodeUtf8(output.stdout)) as { code: number; stdout: string; stderr: string };
         strictEqual(result.code, 0, result.stderr);
+        ok(!result.stdout.includes('REPL-UNENTERED-EXECUTED'), result.stdout);
         ok(!result.stderr.includes('Uncaught'), result.stderr);
+        deepStrictEqual(readReplHistoryDb(root), []);
     });
 });
 
