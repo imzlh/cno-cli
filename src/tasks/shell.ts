@@ -30,6 +30,7 @@ const SHELL_RESERVED_WORDS = new Set([
     '!', 'case', 'do', 'done', 'elif', 'else', 'esac', 'fi', 'for', 'if', 'in',
     'then', 'until', 'while',
 ]);
+const SHELL_WHITESPACE = /\s/;
 
 /** Keep Node runtime options before cno's command boundary. */
 export function nodeCommandArgv(args: string[], exePath: string, forwardedArgs: string[] = []): string[] {
@@ -118,9 +119,8 @@ export function scanShellCommand(input: string): { segments: CommandSegment[]; n
             ch === '(' || ch === ')' || ch === '{' || ch === '}' ||
             ((ch === '~' || ch === '#') && !tokenStarted)) needsShell = true;
 
-        const two = input.slice(i, i + 2);
-        if (two === '&&' || two === '||') {
-            flush(two);
+        if ((ch === '&' || ch === '|') && input[i + 1] === ch) {
+            flush(ch === '&' ? '&&' : '||');
             i += 2;
             continue;
         }
@@ -131,7 +131,7 @@ export function scanShellCommand(input: string): { segments: CommandSegment[]; n
             continue;
         }
 
-        if (/\s/.test(ch)) {
+        if (SHELL_WHITESPACE.test(ch)) {
             endWord();
             i++;
             continue;
@@ -187,18 +187,25 @@ function scriptInterpreter(content: string | null): string | undefined {
     return content?.match(/^#![ \t]*(?:[^\s]*\/)?(?:env[ \t]+(?:-S[ \t]+)?(?:[^\s]*\/)?)?(node|bun)(?:\s|$)/)?.[1];
 }
 
-export function inspectBinScript(path: string, interpreter = scriptInterpreter(readTextHead(path))): BinScript {
+export function inspectBinScript(
+    path: string,
+    content = readTextHead(path),
+    allowExtension = JS_ENTRY_EXT.test(path),
+): BinScript | null {
+    if (content === null) return null;
+    const interpreter = scriptInterpreter(content);
+    if (!interpreter && (!allowExtension || content.startsWith('#!'))) return null;
     return interpreter === 'bun' ? { entry: path, bun: true } : { entry: path };
 }
 
 export function createWinBinShim(entry: string, relative: string): string {
-    const interpreter = scriptInterpreter(readTextHead(entry, 512));
+    const script = inspectBinScript(entry, readTextHead(entry, 512));
     const escapePath = (path: string) => path.replaceAll('/', '\\').replaceAll('%', '%%');
     let command = '';
-    if (interpreter || JS_ENTRY_EXT.test(entry)) {
+    if (script) {
         command = '"' + escapePath(os.exePath) + '" ';
         if (!extname(entry)) command += '--ext=js ';
-        if (interpreter === 'bun') command += 'bun ';
+        if (script.bun) command += 'bun ';
         command += 'run ';
     }
     return WIN_BIN_HEADER + command + '"%~dp0' + escapePath(relative) + '" %*\r\n';
@@ -217,7 +224,7 @@ function wrapperEntry(path: string, content: string, windows: boolean): string |
         if (!script && extname(entry)) continue;
         try {
             if (!fs.stat(entry).isFile) continue;
-            if (script || scriptInterpreter(readTextHead(entry, 512))) return entry;
+            if (inspectBinScript(entry, readTextHead(entry, 512))) return entry;
         } catch {}
     }
     return null;
@@ -228,12 +235,11 @@ export function resolveWinBinEntry(cmdPath: string): string | null {
     return content === null ? null : wrapperEntry(cmdPath, content, true);
 }
 
-export function resolveUnixBinScript(shPath: string): BinScript | null {
+export function resolveUnixBinScript(shPath: string, allowExtension = false): BinScript | null {
     const content = readTextHead(shPath);
     if (content === null) return null;
-    const interpreter = scriptInterpreter(content);
-    if (interpreter) return inspectBinScript(shPath, interpreter);
-    if (!content.includes('$basedir')) return null;
+    const script = inspectBinScript(shPath, content, allowExtension);
+    if ((script && content.startsWith('#!')) || !content.includes('$basedir')) return script;
     const entry = wrapperEntry(shPath, content, false);
-    return entry ? inspectBinScript(entry) : null;
+    return entry ? inspectBinScript(entry) : script;
 }

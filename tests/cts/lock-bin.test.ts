@@ -257,12 +257,23 @@ Deno.test('cts bin resolver: rejects path-like names and resolves direct JS lock
     try {
         lock.addBin('cli', entry, 'pkg');
         lock.addBin('.hidden-cli', entry, 'pkg');
+        lock.addBin('tool:custom', entry, 'pkg');
         lock.flush();
         const resolver = new BinResolver(lock);
         strictEqual(resolver.resolve('./cli', root), null);
         strictEqual(resolver.resolve('.hidden-cli', root), null);
+        strictEqual(resolver.resolve('.hidden-cli', root, { literal: true }), null);
         strictEqual(resolver.resolve('pkg/cli', root), null);
         strictEqual(resolver.resolve('--flag', root), null);
+        strictEqual(resolver.resolve('tool:custom', root), null);
+        const bunResolver = new BinResolver(lock, { bun: true });
+        strictEqual(bunResolver.resolve('.hidden-cli', root), null);
+        strictEqual(bunResolver.resolve('.hidden-cli', root, { literal: true })?.entry, entry);
+        strictEqual(bunResolver.resolve('tool:custom', root, { literal: true })?.entry, Deno.build.os === 'windows' ? undefined : entry);
+        strictEqual(bunResolver.resolve('.hidden-cli', root, { global: true, literal: true }), null);
+        for (const name of ['.', '..', '../cli', '..\\cli', 'pkg/cli', 'pkg\\cli', '--flag', 'cli\0other']) {
+            strictEqual(bunResolver.resolve(name, root, { literal: true }), null, name);
+        }
         deepStrictEqual(resolver.resolve('cli', root), {
             entry,
             binPath: entry,
@@ -361,7 +372,7 @@ Deno.test('cts bin resolver: global lookup ignores local bins and lock bins', ()
     }
 }));
 
-Deno.test('cts bin resolver: cached global fallback selects the highest version across package names', () =>
+Deno.test('cts bin resolver: cached global fallback selects current valid providers across installs and updates', () =>
     withPosixTempDir('bin-global-cache-fallback', root => {
         const cacheDir = joinPaths(root, 'cache');
         const packages = [
@@ -370,16 +381,48 @@ Deno.test('cts bin resolver: cached global fallback selects the highest version 
         ];
         for (const pkg of packages) {
             mkdirSync(pkg.path, { recursive: true });
-            writeFileSync(join(pkg.path, 'package.json'), JSON.stringify({
-                name: pkg.name,
-                version: pkg.version,
-                bin: { 'shared-tool': `./${pkg.entry}` },
-            }));
             writeFileSync(join(pkg.path, pkg.entry), 'console.log("cached global bin");\n');
         }
 
-        const resolved = new BinResolver(undefined, { cacheDir }).resolveCachedGlobalBin('shared-tool');
-        strictEqual(resolved?.entry, join(packages[1]!.path, packages[1]!.entry));
+        const [older, newer] = packages;
+        const olderEntry = join(older.path, older.entry);
+        const newerEntry = join(newer.path, newer.entry);
+        writeFileSync(join(older.path, 'package.json'), JSON.stringify({
+            name: older.name, version: older.version, bin: { 'shared-tool': `./${older.entry}` },
+        }));
+        const resolver = new BinResolver(undefined, { cacheDir });
+        strictEqual(resolver.resolve('shared-tool', root, { global: true })?.entry, olderEntry);
+
+        const manifest = join(newer.path, 'package.json');
+        const metadata = { name: newer.name, version: newer.version };
+        writeFileSync(manifest, JSON.stringify({ ...metadata, bin: { 'shared-tool': `./${newer.entry}` } }));
+        strictEqual(resolver.resolve('shared-tool', root, { global: true })?.entry, newerEntry);
+
+        const updatedEntry = join(newer.path, 'updated.js');
+        const pendingEntry = join(newer.path, 'pending.js');
+        writeFileSync(updatedEntry, 'console.log("updated global bin");\n');
+        writeFileSync(join(newer.path, '..', 'outside.js'), 'throw new Error("outside package");\n');
+        for (const [bin, expected] of [
+            [{ 'shared-tool': './updated.js' }, updatedEntry],
+            [undefined, olderEntry],
+            [{ 'shared-tool': '../outside.js' }, olderEntry],
+            [{ 'shared-tool': './pending.js' }, olderEntry],
+        ] as const) {
+            writeFileSync(manifest, JSON.stringify({ ...metadata, bin }));
+            strictEqual(resolver.resolve('shared-tool', root, { global: true })?.entry, expected, JSON.stringify(bin));
+        }
+        writeFileSync(pendingEntry, 'console.log("completed global bin");\n');
+        strictEqual(resolver.resolve('shared-tool', root, { global: true })?.entry, pendingEntry);
+
+        rmSync(manifest);
+        strictEqual(resolver.resolve('shared-tool', root, { global: true })?.entry, olderEntry);
+        writeFileSync(manifest, '{');
+        throws(() => resolver.resolve('shared-tool', root, { global: true }), /Invalid package config/);
+        writeFileSync(manifest, JSON.stringify({ ...metadata, bin: { 'shared-tool': `./${newer.entry}` } }));
+        strictEqual(resolver.resolve('shared-tool', root, { global: true })?.entry, newerEntry);
+        rmSync(manifest);
+        rmSync(join(older.path, 'package.json'));
+        strictEqual(resolver.resolve('shared-tool', root, { global: true }), null);
     })
 );
 

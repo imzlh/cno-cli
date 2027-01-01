@@ -7,7 +7,7 @@ import {
     inspectBinScript, JS_ENTRY_EXT, nodeCommandArgv, scanShellCommand, resolveWinBinEntry, resolveUnixBinScript,
     taskBinPaths, type CommandSegment,
 } from './shell';
-import { expandArgv, expandRedirectTarget, parseTaskScript, type TaskCommand, type TaskPipeline } from './task-shell';
+import { expandTaskCommand, expandRedirectTarget, parseTaskScript, type TaskCommand, type TaskPipeline } from './task-shell';
 import { applyShellBuiltin, shellBuiltinNeedsShell, type ShellSession } from './shell-session';
 import { findProjectRoot, PACKAGE_MANIFESTS } from '../../cts/src/config';
 import { LockStore } from '../../cts/src/lock';
@@ -104,7 +104,6 @@ export function binRunArgv(
 export class BinResolver {
     private readonly cacheDir?: string;
     private readonly bun: boolean;
-    private readonly globalBinPackages = new Map<string, ReturnType<typeof readPkgFresh>>();
 
     constructor(private lockStore?: LockStore, opts: { cacheDir?: string; bun?: boolean } = {}) {
         this.cacheDir = opts.cacheDir;
@@ -112,9 +111,9 @@ export class BinResolver {
     }
 
     /** Bin → JS entry; opts.global uses only ~/.cts/npm (no cwd). */
-    resolve(name: string, cwd: string, opts?: { global?: boolean }): ResolvedBin | null {
+    resolve(name: string, cwd: string, opts?: { global?: boolean; literal?: boolean }): ResolvedBin | null {
         if (name.startsWith('npm:')) return this.resolveNpmSpecifierBin(name);
-        if (!isSafeBinCommandName(name)) return null;
+        if (!isSafeBinCommandName(name, this.bun && !opts?.global && opts?.literal === true)) return null;
 
         if (opts?.global) {
             return this.resolveNpmSpecifierBin(`npm:${name}`)
@@ -245,10 +244,7 @@ export class BinResolver {
         let bestVersion: string | undefined;
         let bestPath: string | undefined;
         const consider = (dir: string) => {
-            const pkg = this.globalBinPackages.has(dir)
-                ? this.globalBinPackages.get(dir)!
-                : readPkgFresh(dir);
-            if (!this.globalBinPackages.has(dir)) this.globalBinPackages.set(dir, pkg);
+            const pkg = readPkgFresh(dir);
             if (!pkg?.bin) return;
             const target = getBinMap(pkg)[name];
             if (!target) return;
@@ -292,34 +288,21 @@ export class BinResolver {
 
         if (/\.(?:cmd|bat)$/i.test(realBin)) {
             const entry = resolveWinBinEntry(realBin);
-            if (entry) return { ...inspectBinScript(realpathQuiet(entry)), binPath, fallback: false, reason: 'win-cmd-entry' };
+            const script = entry && inspectBinScript(realpathQuiet(entry));
+            if (script) return { ...script, binPath, fallback: false, reason: 'win-cmd-entry' };
             return { entry: realBin, binPath, fallback: true, reason: 'unparsed-win-cmd' };
         }
-        if (isNodeModulesBin) {
-            const script = resolveUnixBinScript(binPath);
-            if (script) {
-                const reason = isWindows ? 'win-posix-shim-entry' : 'unix-shim-entry';
-                return { ...script, entry: realpathQuiet(script.entry), binPath, fallback: false, reason };
-            }
-            if (!isWindows) {
-                // Direct symlink to package bin (no wrapper text) — use realpath.
-                if (JS_ENTRY_EXT.test(realBin)) {
-                    return { entry: realBin, binPath, fallback: false, reason: 'unix-symlink-js' };
-                }
-                // Wrapper couldn't be parsed — mark as fallback
-                return { entry: binPath, binPath, fallback: true, reason: 'unparsed-unix-shim' };
-            }
+        const jsExtension = JS_ENTRY_EXT.test(realBin);
+        const script = !isNodeModulesBin && jsExtension
+            ? inspectBinScript(realBin) : resolveUnixBinScript(binPath, jsExtension);
+        if (script) {
+            const reason = isNodeModulesBin ? (isWindows ? 'win-posix-shim-entry' : 'unix-shim-entry')
+                : jsExtension ? 'direct-js' : 'direct-shebang';
+            return { ...script, entry: realpathQuiet(script.entry), binPath, fallback: false, reason };
         }
-
-        // Lock/cache bin path (not in node_modules/.bin) — try to resolve JS entry
-        // from the path itself (it might be a direct JS file or node shebang).
-        if (JS_ENTRY_EXT.test(realBin)) {
-            return { ...inspectBinScript(realBin), binPath, fallback: false, reason: 'direct-js' };
+        if (isNodeModulesBin && !isWindows) {
+            return { entry: binPath, binPath, fallback: true, reason: 'unparsed-unix-shim' };
         }
-        // Shebang parsing is pure text work; run it on every platform — Windows
-        // cannot exec these and the cmd /c fallback reports "not recognized".
-        const script = resolveUnixBinScript(binPath);
-        if (script) return { ...script, entry: realpathQuiet(script.entry), binPath, fallback: false, reason: 'direct-shebang' };
 
         // Unknown — run as-is, likely will fallback to cmd.exe or chmod
         return { entry: realBin, binPath, fallback: true, reason: 'unknown-non-js' };
@@ -394,9 +377,10 @@ function defaultBinName(pkgName: string, binMap: Record<string, string>): string
  * A bare command name typed by the user (`cno exec foo`). It is looked up on the
  * filesystem via findLocalBin()/lock index, so path-ish characters are rejected.
  */
-function isSafeBinCommandName(name: string): boolean {
-    return !!name && !name.startsWith('.') && !name.startsWith('-') && !name.includes('/') &&
-        !name.includes('\\') && !name.includes('\0') && !name.includes(':');
+export function isSafeBinCommandName(name: string, literal = false): boolean {
+    return !!name && !name.startsWith('-') && !name.includes('/') && !name.includes('\\') && !name.includes('\0') &&
+        (literal ? name !== '.' && name !== '..' && (!isWindows || !name.includes(':'))
+            : !name.startsWith('.') && !name.includes(':'));
 }
 
 /**
@@ -602,19 +586,6 @@ function openTaskRedirect(command: TaskCommand, session: ShellSession): number |
     return fs.open(taskRedirectPath(session.cwd, target), flags, 0o666);
 }
 
-function splitTaskAssignments(argv: string[]): { assignments: Record<string, string>; argv: string[] } {
-    const assignments: Record<string, string> = Object.create(null);
-    let index = 0;
-    while (index < argv.length) {
-        const word = argv[index] ?? '';
-        const match = /^([A-Za-z_][A-Za-z0-9_]*)=(.*)$/.exec(word);
-        if (!match) break;
-        assignments[match[1] ?? ''] = match[2] ?? '';
-        index++;
-    }
-    return { assignments, argv: argv.slice(index) };
-}
-
 function runtimeTaskArgv(bin: string, args: string[], forwardedArgs: string[], bun?: BunfigRunOptions): string[] | null {
     if (bin === 'node') return nodeCommandArgv(args, os.exePath, bun?.bun ? [...bunRuntimeArgs(forwardedArgs), 'bun'] : forwardedArgs);
     if (bin === 'bun') return [os.exePath, ...bunRuntimeArgs(forwardedArgs), 'bun', ...args];
@@ -647,18 +618,117 @@ function resolveInternalTaskArgv(
     return binRunArgv(resolved, args, [`--lock-dir=${session.cwd}`, ...forwardedArgs], bun?.bun);
 }
 
+function taskEchoOutput(argv: readonly string[], bun: boolean): Uint8Array {
+    let start = 1;
+    let newline = true;
+    let escapes = false;
+    if (bun) {
+        for (; start < argv.length; start++) {
+            const argument = argv[start]!;
+            if (argument.length < 2 || argument[0] !== '-') break;
+            let nextNewline: boolean = newline;
+            let nextEscapes: boolean = escapes;
+            let index = 1;
+            for (; index < argument.length; index++) {
+                const option = argument[index];
+                if (option === 'n') nextNewline = false;
+                else if (option === 'e' || option === 'E') nextEscapes = option === 'e';
+                else break;
+            }
+            if (index !== argument.length) break;
+            newline = nextNewline;
+            escapes = nextEscapes;
+        }
+    } else if (argv[1] === '-n') {
+        start = 2;
+        newline = false;
+    }
+    let text = argv.slice(start).join(' ');
+    const last = argv[argv.length - 1];
+    if (bun && !escapes && last?.endsWith('\n')) {
+        const minimum = text.length - last.length + 1;
+        let end = text.length - 1;
+        while (end > minimum && text.charCodeAt(end - 1) === 10) end--;
+        text = text.slice(0, end);
+        newline = true;
+    }
+    const output = engine.encodeString(text + (newline ? '\n' : ''));
+    if (!escapes) return output;
+    let written = output.indexOf(92);
+    if (written < 0) return output;
+    for (let read = written; read < output.length; read++) {
+        let value = output[read]!;
+        if (value === 92 && read + 1 < output.length) {
+            const escaped = output[++read]!;
+            switch (escaped) {
+                case 97: value = 7; break;
+                case 98: value = 8; break;
+                case 99: return output.subarray(0, written);
+                case 101:
+                case 69: value = 27; break;
+                case 102: value = 12; break;
+                case 110: value = 10; break;
+                case 114: value = 13; break;
+                case 116: value = 9; break;
+                case 118: value = 11; break;
+                case 92: value = 92; break;
+                case 48:
+                case 120: {
+                    const radix = escaped === 48 ? 8 : 16;
+                    const limit = escaped === 48 ? 3 : 2;
+                    let digits = 0;
+                    value = 0;
+                    for (; digits < limit && read + 1 < output.length; digits++) {
+                        const next = output[read + 1]!;
+                        const lower = next | 32;
+                        const digit = next >= 48 && next <= 57 ? next - 48 :
+                            lower >= 97 && lower <= 102 ? lower - 87 : -1;
+                        if (digit < 0 || digit >= radix) break;
+                        value = value * radix + digit;
+                        read++;
+                    }
+                    if (escaped === 120 && digits === 0) {
+                        output[written++] = 92;
+                        value = escaped;
+                    }
+                    break;
+                }
+                default:
+                    output[written++] = 92;
+                    value = escaped;
+            }
+        }
+        output[written++] = value;
+    }
+    return output.subarray(0, written);
+}
+
 function runInternalTaskBuiltin(
     argv: string[],
     session: ShellSession,
-): { code: number; output: Uint8Array } | null {
-    const code = applyShellBuiltin(argv, session);
-    if (code !== null) return { code, output: new Uint8Array(0) };
+    bun = false,
+): { code: number; output?: Uint8Array } | null {
     const bin = argv[0];
-    if (bin === 'pwd') return { code: 0, output: engine.encodeString(session.cwd + '\n') };
+    if (bun && bin === 'export') {
+        for (let index = 1; index < argv.length; index++) {
+            const argument = argv[index]!;
+            const equals = argument.indexOf('=');
+            const name = equals < 0 ? argument : argument.slice(0, equals);
+            if (name) session.env[name] = equals < 0 ? '' : argument.slice(equals + 1);
+        }
+        return { code: 0 };
+    }
+    const code = applyShellBuiltin(argv, session, { bun });
+    if (code !== null) return { code };
+    if (bin === 'pwd') {
+        if (bun && argv.length > 1) {
+            console.error('pwd: too many arguments');
+            return { code: 1 };
+        }
+        return { code: 0, output: engine.encodeString(session.cwd + '\n') };
+    }
     if (bin === 'echo') {
-        const noNewline = argv[1] === '-n';
-        const start = noNewline ? 2 : 1;
-        return { code: 0, output: engine.encodeString(argv.slice(start).join(' ') + (noNewline ? '' : '\n')) };
+        return { code: 0, output: taskEchoOutput(argv, bun) };
     }
     return null;
 }
@@ -672,24 +742,23 @@ function startInternalTaskCommand(
     forwardedArgs: string[],
     bun?: BunfigRunOptions,
 ): InternalTaskCommand {
-    const expanded = expandArgv(command, session.env);
-    const { assignments, argv } = splitTaskAssignments(expanded);
-    const stage: InternalTaskCommand = { result: Promise.resolve(1), exited: false };
+    const { assignments, argv, assignmentOnly } = expandTaskCommand(command, session.env, !!bun);
+    const stage: InternalTaskCommand = { result: 1, exited: false };
     try {
         const redirectFd = openTaskRedirect(command, session);
         try {
             if (argv.length === 0) {
-                Object.assign(session.env, assignments);
-                stage.result = Promise.resolve(0);
+                if (assignmentOnly) Object.assign(session.env, assignments);
+                stage.result = 0;
                 return stage;
             }
 
             const captureOutput = capture && redirectFd === undefined;
-            const builtin = runInternalTaskBuiltin(argv, session);
+            const builtin = runInternalTaskBuiltin(argv, session, !!bun);
             if (builtin) {
                 if (captureOutput) stage.stdout = builtin.output;
-                else if (builtin.output.byteLength > 0) fs.write(redirectFd ?? os.STDOUT_FILENO, builtin.output);
-                stage.result = Promise.resolve(builtin.code);
+                else if (builtin.output?.byteLength) fs.write(redirectFd ?? os.STDOUT_FILENO, builtin.output);
+                stage.result = builtin.code;
                 return stage;
             }
 
@@ -718,8 +787,9 @@ function startInternalTaskCommand(
             if (redirectFd !== undefined) fs.close(redirectFd);
         }
     } catch (e) {
+        const expanded = [...Object.entries(assignments).map(([name, value]) => name + '=' + value), ...argv];
         console.error(`[task] Command failed: ${expanded.join(' ') || '<redirection>'}\n  ${errMsg(e)}`);
-        if (stage.child) stage.result = stage.result.then(() => 1);
+        if (stage.child) stage.result = Promise.resolve(stage.result).then(() => 1);
         return stage;
     }
 }
@@ -767,6 +837,7 @@ async function executeInternalTaskPipeline(
                     cwd: session.cwd,
                     env: Object.assign(Object.create(null), session.env),
                     status: session.status,
+                    previousCwd: session.previousCwd,
                 }
                 : session;
             stages.push(startInternalTaskCommand(

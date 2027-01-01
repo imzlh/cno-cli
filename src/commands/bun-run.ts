@@ -9,7 +9,7 @@ import { CliExit } from '../command-error';
 import type { BunfigRunOptions } from '../bunfig';
 import { OPTION_REGISTRY, type Flags, type ParsedCli } from '../cli';
 import { flagsToConfig } from '../config';
-import { BinResolver, TaskRunner, loadTasks, runTaskChild, taskShellEnv } from '../tasks';
+import { BinResolver, ChildSignalMode, TaskRunner, isSafeBinCommandName, loadTasks, runTaskChild, taskShellEnv } from '../tasks';
 import { nodeCommandArgv, resolveUnixBinScript } from '../tasks/shell';
 import { resolveBunEntry } from '../utils';
 import { spawnBinary } from './bin';
@@ -50,8 +50,8 @@ function childInvocation(cli: ParsedCli, flags: Flags) {
     return { kernelOptions, kernelArgs, flags, commandOptions: [], lockDir, cacheDir, noInstall };
 }
 
-function findSystemBin(name: string): string | null {
-    if (!name || name.startsWith('.') || name.startsWith('-') || /[\/:\\]/.test(name)) return null;
+function findSystemBin(name: string, literal: boolean): string | null {
+    if (!isSafeBinCommandName(name, literal)) return null;
     const searchPath = readEnv('PATH') ?? readEnv('Path') ?? '';
     const extensions = isWindows ? (readEnv('PATHEXT') ?? '.COM;.EXE;.BAT;.CMD').split(';') : [''];
     for (const dir of searchPath.split(isWindows ? ';' : ':')) {
@@ -78,11 +78,12 @@ async function runBin(
     const packageSpec = install && typeof flags.package === 'string' ? flags.package : undefined;
     const bin = packageSpec ? `npm:${packageSpec}/${name}`
         : install && name.startsWith('@') ? `npm:${name}` : name;
-    const local = bin.startsWith('npm:') || (install && bin.includes('@')) ? null : resolver.resolve(bin, os.cwd);
+    const local = bin.startsWith('npm:') || (install && bin.includes('@'))
+        ? null : resolver.resolve(bin, os.cwd, { literal: !install });
     let resolved = local ?? (install ? resolver.resolveInstalledPackageBin(bin, os.cwd) : null);
     let argv: string[] | undefined;
-    if (!resolved && !bin.includes('@') && (!cli.bunImplicitRun || bin === 'node')) {
-        const system = findSystemBin(bin);
+    if (!resolved && (!install || !bin.includes('@')) && (!cli.bunImplicitRun || bin === 'node')) {
+        const system = findSystemBin(bin, !install);
         if (bin === 'node' && (options.bun || !system)) {
             argv = nodeCommandArgv(args, os.exePath, [...child.kernelArgs, 'bun']);
         } else if (system && isWindows && /\.(?:cmd|bat)$/i.test(system) && !cli.bunImplicitRun) {
@@ -147,7 +148,7 @@ export async function runBunTarget(
             else console.log(project ? 'No "scripts" found in package.json.' : 'No package.json found.');
             return;
         }
-        if (tasks && tasks.runner.matchNames(name).length) {
+        if (tasks && !name.startsWith('.') && tasks.runner.matchNames(name).length) {
             const code = await tasks.runner.run(name, args);
             if (code !== 0) throw new CliExit(code);
             return;

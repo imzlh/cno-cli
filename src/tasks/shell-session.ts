@@ -3,16 +3,19 @@ import { toPosixPath } from '../../cts/src/utils/path';
 import { isWindows } from '../../cts/src/utils/platform';
 
 const fs = import.meta.use('fs');
+const console = import.meta.use('console');
 
 export interface ShellSession {
     cwd: string;
     env: Record<string, string>;
     status?: number;
     exitCode?: number;
+    previousCwd?: string;
 }
 
 export interface BuiltinApplyOptions {
     isDirectory?: (path: string) => boolean;
+    bun?: boolean;
 }
 
 const INTERPRETED_BUILTINS = new Set(['exit', 'true', 'false', ':', 'cd', 'export', 'unset']);
@@ -70,6 +73,20 @@ export function applyShellBuiltin(
 
     if (name === 'exit') {
         const raw = argv[1];
+        if (opts?.bun) {
+            if (argv.length > 2) {
+                console.error('exit: too many arguments');
+                return 1;
+            }
+            if (raw === undefined) return 0;
+            const numeric = /^[+-]?\d(?:[\d_]*\d)?$/.exec(raw);
+            const value = numeric?.[0] === raw ? BigInt(raw.replaceAll('_', '')) : -1n;
+            if (value < 0n || value > 0xffffffffffffffffn) {
+                console.error('exit: numeric argument required');
+                return 1;
+            }
+            return Number(value & 0xffn);
+        }
         const code = raw === undefined ? session.status ?? 0 :
             /^[+-]?\d+$/.test(raw) && Number.isSafeInteger(Number(raw)) ? Number(raw) & 0xff : 2;
         session.exitCode = code;
@@ -77,12 +94,23 @@ export function applyShellBuiltin(
     }
 
     if (name === 'cd') {
-        if (argv.length > 2) return 1;
-        const target = argv[1] ?? session.env.HOME ?? (isWindows ? session.env.USERPROFILE : undefined);
-        if (!target) return 1;
-        const path = resolvePath(target, session.cwd);
+        if (argv.length > 2) {
+            if (opts?.bun) console.error('cd: too many arguments');
+            return 1;
+        }
+        const target = opts?.bun && argv[1] === '-' ? session.previousCwd ?? session.cwd :
+            argv[1] ?? session.env.HOME ?? (!opts?.bun && isWindows ? session.env.USERPROFILE : undefined);
+        if (!target && !(opts?.bun && argv[1] === '')) {
+            if (opts?.bun) console.error('cd: HOME not set');
+            return 1;
+        }
+        const path = resolvePath(target ?? '', session.cwd);
         const next = isWindows ? toPosixPath(path) : path;
-        if (!(opts?.isDirectory ?? defaultIsDirectory)(next)) return 1;
+        if (!(opts?.isDirectory ?? defaultIsDirectory)(next)) {
+            if (opts?.bun) console.error('cd: not a directory: ' + target);
+            return 1;
+        }
+        if (opts?.bun) session.previousCwd = session.cwd;
         session.env.OLDPWD = session.cwd;
         session.env.PWD = session.cwd = next;
         return 0;

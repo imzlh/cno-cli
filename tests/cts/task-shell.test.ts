@@ -1,5 +1,5 @@
 import { deepStrictEqual, ok, strictEqual } from 'node:assert';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { withPosixTempDir } from '../_helpers/temp';
 import { withTaskLock } from '../_helpers/task';
@@ -12,7 +12,7 @@ import {
     type LifecycleCommand,
 } from '../../src/loader/lifecycle-plan.ts';
 import { BinResolver, loadTasks } from '../../src/tasks/index.ts';
-import { expandArgv, expandRedirectTarget, parseTaskScript } from '../../src/tasks/task-shell.ts';
+import { expandTaskCommand, expandRedirectTarget, parseTaskScript } from '../../src/tasks/task-shell.ts';
 import { joinPaths, normalizePath } from '../../cts/src/utils/path.ts';
 import { runCno as runCnoTask } from '../_helpers/cli-stage-run';
 import { writeCachedNpmPackage } from '../_helpers/npm-fixture';
@@ -24,23 +24,36 @@ Deno.test('cts task shell parser: preserves ordered words, operators, and expans
     strictEqual(pipelines[0]?.commands.length, 2);
     const first = pipelines[0]?.commands[0];
     ok(first);
-    deepStrictEqual(expandArgv(first, { VALUE: 'two words', MORE: 'a b' }), [
+    deepStrictEqual(expandTaskCommand(first, { VALUE: 'two words', MORE: 'a b' }).argv, [
         'echo', 'two words', 'a', 'b',
     ]);
     ok(first.redirect);
     strictEqual(expandRedirectTarget(first.redirect, { OUTPUT: 'out file.txt' }), 'out file.txt');
     strictEqual(pipelines[0]?.op, '&&');
-    deepStrictEqual(expandArgv(pipelines[1]?.commands[0]!, {}), ['echo', 'done']);
+    deepStrictEqual(expandTaskCommand(pipelines[1]?.commands[0]!, {}).argv, ['echo', 'done']);
     const combined = parseTaskScript('echo x$MORE-y "$EMPTY" $EMPTY$MORE"$VALUE"');
     ok(combined);
-    deepStrictEqual(expandArgv(combined[0]!.commands[0]!, { MORE: ' a b ', EMPTY: '', VALUE: 'two words' }),
+    deepStrictEqual(expandTaskCommand(combined[0]!.commands[0]!, { MORE: ' a b ', EMPTY: '', VALUE: 'two words' }).argv,
         ['echo', 'x', 'a', 'b', '-y', '', '', 'a', 'b', 'two words']);
     const wide = parseTaskScript('echo $FIELDS');
     ok(wide);
-    const expanded = expandArgv(wide[0]!.commands[0]!, { FIELDS: 'value '.repeat(65_536) });
+    const expanded = expandTaskCommand(wide[0]!.commands[0]!, { FIELDS: 'value '.repeat(65_536) }).argv;
     strictEqual(expanded.length, 65_537);
     strictEqual(expanded[0], 'echo');
     ok(expanded.slice(1).every(argument => argument === 'value'));
+    const fields = parseTaskScript('echo pre$VALUE-post "$VALUE" $VALUE');
+    ok(fields);
+    for (const [value, expected] of [
+        [undefined, ['echo', 'pre-post', '']],
+        ['', ['echo', 'pre-post', '']],
+        ['single', ['echo', 'presingle-post', 'single', 'single']],
+        ['a b', ['echo', 'prea', 'b-post', 'a b', 'a', 'b']],
+        [' \t\n\r ', ['echo', 'pre', '-post', ' \t\n\r ']],
+        ['a\tb\nc\rd', ['echo', 'prea', 'b', 'c', 'd-post', 'a\tb\nc\rd', 'a', 'b', 'c', 'd']],
+        ['x\v\f\u00a0\u2003\u2028y', ['echo', 'prex\v\f\u00a0\u2003\u2028y-post', 'x\v\f\u00a0\u2003\u2028y', 'x\v\f\u00a0\u2003\u2028y']],
+    ] as const) {
+        deepStrictEqual(expandTaskCommand(fields[0]!.commands[0]!, { VALUE: value }).argv, expected);
+    }
 
     for (const script of [
         'echo first\necho second',
@@ -51,7 +64,7 @@ Deno.test('cts task shell parser: preserves ordered words, operators, and expans
         const parsed = parseTaskScript(script);
         ok(parsed, script);
         deepStrictEqual(parsed.map(pipeline => ({
-            argv: pipeline.commands.map(command => expandArgv(command, {})),
+            argv: pipeline.commands.map(command => expandTaskCommand(command, {}).argv),
             op: pipeline.op,
         })), [
             { argv: [['echo', 'first']], op: ';' },
@@ -65,6 +78,10 @@ Deno.test('cts task shell parser: preserves ordered words, operators, and expans
             operator,
         );
     }
+    for (const spacing of [' ', '   ', '\t \t', '\\\n   ', '\\\r\n \t']) {
+        const script = spacing + ['echo', '""', '"$EMPTY"', '&&', 'echo', 'done', '>>', '"out file"'].join(spacing) + spacing;
+        deepStrictEqual(parseTaskScript(script), parseTaskScript('echo "" "$EMPTY" && echo done >> "out file"'), script);
+    }
     for (const [script, expected] of [
         [String.raw`echo word#tail '#single' "#double" \#escaped`, ['echo', 'word#tail', '#single', '#double', '#escaped']],
         ['echo first\\\nsecond \\\r\nthird', ['echo', 'firstsecond', 'third']],
@@ -76,18 +93,135 @@ Deno.test('cts task shell parser: preserves ordered words, operators, and expans
     ] as const) {
         const parsed = parseTaskScript(script);
         ok(parsed, script);
-        deepStrictEqual(expandArgv(parsed[0]!.commands[0]!, { VA: 'short', VAR: 'long' }), expected, script);
+        deepStrictEqual(expandTaskCommand(parsed[0]!.commands[0]!, { VA: 'short', VAR: 'long' }).argv, expected, script);
     }
+    for (const [script, expected] of [
+        ['echo 2 >out', '2'],
+        ['echo word2>out', 'word2'],
+        ['echo 2.0>out', '2.0'],
+        ["echo '2'>out", '2'],
+        ['echo "2">out', '2'],
+        ["echo 2''>out", '2'],
+        [String.raw`echo \2>out`, '2'],
+        [String.raw`echo 2\0>out`, '20'],
+        ['echo $FD>out', '2'],
+        ['echo 1$FD>out', '12'],
+    ] as const) {
+        const parsed = parseTaskScript(script);
+        ok(parsed, script);
+        const command = parsed[0]!.commands[0]!;
+        deepStrictEqual(expandTaskCommand(command, { FD: '2' }).argv, ['echo', expected], script);
+        ok(command.redirect, script);
+        strictEqual(expandRedirectTarget(command.redirect, {}), 'out', script);
+    }
+    for (const [script, expected] of [
+        ['"if" true', ['if', 'true']],
+        ["i''f true", ['if', 'true']],
+        ['\\if true', ['if', 'true']],
+        ['i\\f true', ['if', 'true']],
+        ['"i"\\\nf true', ['if', 'true']],
+        ['$COMMAND true', ['if', 'true']],
+        ['i$SUFFIX true', ['if', 'true']],
+        ['FLAG=value if true', ['if', 'true']],
+        ['echo if "(quoted)" \\(escaped\\)', ['echo', 'if', '(quoted)', '(escaped)']],
+        ['! false', ['!', 'false']],
+        ['for', ['for']], ['while', ['while']], ['until', ['until']], ['set', ['set']],
+        ['echo a{b,c}', ['echo', 'a{b,c}']],
+    ] as const) {
+        const parsed = parseTaskScript(script);
+        ok(parsed, script);
+        deepStrictEqual(expandTaskCommand(parsed[0]!.commands[0]!, { COMMAND: 'if', SUFFIX: 'f' }).argv, expected, script);
+    }
+    for (const script of ['> if echo value', 'echo value > if']) {
+        const parsed = parseTaskScript(script);
+        ok(parsed, script);
+        const command = parsed[0]!.commands[0]!;
+        deepStrictEqual(expandTaskCommand(command, {}).argv, ['echo', 'value'], script);
+        ok(command.redirect, script);
+        strictEqual(expandRedirectTarget(command.redirect, {}), 'if', script);
+    }
+    const assignmentEnv: Record<string, string> = Object.assign(Object.create(null), {
+        VALUE: 'original', OTHER: 'old', SPACES: '  two words \t tail  ', EMPTY: '',
+        DYNAMIC: 'VALUE=from-variable', EXPORT: 'export', SUFFIX: 'LUE',
+        ['__proto__']: 'original-proto', constructor: 'original-constructor',
+    });
+    const originalEnv = { ...assignmentEnv };
+    for (const [script, assignments, argv, assignmentOnly] of [
+        ['VALUE=$SPACES', { VALUE: assignmentEnv.SPACES }, [], true],
+        ['VALUE=pre$SPACES-post', { VALUE: 'pre' + assignmentEnv.SPACES + '-post' }, [], true],
+        ['VALUE="line1\nline2"', { VALUE: 'line1\nline2' }, [], true],
+        ['VALUE="quoted value"', { VALUE: 'quoted value' }, [], true],
+        ['VALUE=$EMPTY', { VALUE: '' }, [], true],
+        ['__proto__=$SPACES', { ['__proto__']: assignmentEnv.SPACES }, [], true],
+        ['VALUE=one OTHER=$VALUE', { VALUE: 'one', OTHER: 'one' }, [], true],
+        ['VALUE=one VALUE=$VALUE', { VALUE: 'one' }, [], true],
+        ['VALUE= OTHER=$VALUE', { VALUE: '', OTHER: '' }, [], true],
+        ['VALUE=$MISSING OTHER=$VALUE', { VALUE: '', OTHER: '' }, [], true],
+        ['VALUE=$VALUE OTHER=$VALUE', { VALUE: 'original', OTHER: 'original' }, [], true],
+        ['__proto__=first constructor=$__proto__ __proto__=$constructor',
+            { ['__proto__']: 'first', constructor: 'first' }, [], true],
+        ['VALUE=one OTHER=$VALUE echo "$VALUE"', { VALUE: 'one', OTHER: 'original' }, ['echo', 'original'], false],
+        ['VALUE= OTHER=$VALUE echo "$VALUE"', { VALUE: '', OTHER: 'original' }, ['echo', 'original'], false],
+        ['__proto__=first constructor=$__proto__ echo "$constructor"',
+            { ['__proto__']: 'first', constructor: 'original-proto' }, ['echo', 'original-constructor'], false],
+        ['VALUE=one $EMPTY', { VALUE: 'one' }, [], false],
+        ['"VALUE=quoted"', {}, ['VALUE=quoted'], false],
+        ['V"ALUE"=quoted-name', {}, ['VALUE=quoted-name'], false],
+        ["V''ALUE=quoted-name", {}, ['VALUE=quoted-name'], false],
+        ['$DYNAMIC', {}, ['VALUE=from-variable'], false],
+        ['VA$SUFFIX=expanded-name', {}, ['VALUE=expanded-name'], false],
+        ['$EMPTY VALUE=not-assigned', {}, ['VALUE=not-assigned'], false],
+        ['export VALUE=$SPACES OTHER=$VALUE', {}, ['export', 'VALUE=' + assignmentEnv.SPACES, 'OTHER=original'], false],
+        ['$EXPORT V"ALUE"=$SPACES', {}, ['export', 'VALUE=' + assignmentEnv.SPACES], false],
+        ['"export" $DYNAMIC', {}, ['export', assignmentEnv.DYNAMIC], false],
+        ['export $EMPTY OTHER=ok', {}, ['export', '', 'OTHER=ok'], false],
+        ['export "$EMPTY" OTHER=ok', {}, ['export', '', 'OTHER=ok'], false],
+        ['export $SPACES OTHER=ok', {}, ['export', assignmentEnv.SPACES, 'OTHER=ok'], false],
+        ['echo VALUE=$SPACES', {}, ['echo', 'VALUE=', 'two', 'words', 'tail'], false],
+    ] as const) {
+        const parsed = parseTaskScript(script);
+        ok(parsed, script);
+        const expanded = expandTaskCommand(parsed[0]!.commands[0]!, assignmentEnv, true);
+        deepStrictEqual({ ...expanded.assignments }, assignments, script);
+        strictEqual(Object.getPrototypeOf(expanded.assignments), null, script);
+        deepStrictEqual(expanded.argv, argv, script);
+        strictEqual(expanded.assignmentOnly, assignmentOnly, script);
+        deepStrictEqual({ ...assignmentEnv }, originalEnv, script);
+    }
+    for (const script of [
+        'VA' + String.fromCharCode(92) + 'LUE=escaped-name',
+        'VALUE' + String.fromCharCode(92) + '=escaped-equals',
+    ]) {
+        const parsed = parseTaskScript(script);
+        ok(parsed, script);
+        const expanded = expandTaskCommand(parsed[0]!.commands[0]!, assignmentEnv, true);
+        strictEqual(expanded.assignmentOnly, true, script);
+        deepStrictEqual(expanded.argv, [], script);
+        ok(expanded.assignments.VALUE.startsWith('escaped-'), script);
+    }
+    const exported = parseTaskScript('export VALUE=$SPACES');
+    ok(exported);
+    deepStrictEqual(expandTaskCommand(exported[0]!.commands[0]!, assignmentEnv).argv,
+        ['export', 'VALUE=', 'two', 'words', 'tail']);
 });
 
 Deno.test('cts task shell parser: rejects unsupported and malformed operator sequences', () => {
     for (const script of [
-        '', '&& echo x', 'echo x &&', 'echo x && && echo y',
+        '', ' \t  ', '\\\n  ', '# comment\n \t',
+        '&& echo x', 'echo x &&', 'echo x && && echo y',
+        'echo x &&  \t && echo y', 'echo x >>> out', 'echo x ||| echo y', 'echo x & echo y',
         'echo x |', 'echo x >', 'echo x > a > b', 'echo $(pwd)',
         '\n&& echo x', 'echo x &&\n# pending', 'echo x |\n# pending',
         'echo x ;\n&& echo y', 'echo x\n; echo y', 'echo x |\n|| echo y',
         'echo x >\nout', 'echo x > # ignored\nout', 'echo x\recho y',
         'echo x; ; echo y', 'echo x &&\n; echo y',
+        'echo x 1>out', 'echo x 2>out', 'echo x 2>>out', 'echo x 10>out',
+        '2>out echo x', 'echo x 2' + String.fromCharCode(92, 10) + '>out',
+        'echo x 2' + String.fromCharCode(92, 13, 10) + '>>out',
+        'if', 'if true; then echo yes; fi', 'true && if true; then echo yes; fi',
+        'echo first\nif true; then echo yes; fi', 'i\\\nf true; then echo yes; fi',
+        '\\\nif true; then echo yes; fi', 'echo first | if true; then echo yes; fi',
+        '(echo value)', 'echo (value)', 'echo value)', 'echo word(value)',
     ]) {
         strictEqual(parseTaskScript(script), null, script);
     }
@@ -107,6 +241,7 @@ Deno.test('cts shell: parser preserves quoted operators and segment operators', 
         ['i\\\nf', true], ['\\\nif', true],
         ['"i"\\\nf', false], ['\\\n# comment', true], ['\\\n~home', true],
         ['echo if', false], ['echo x &&', true], ['&& echo x', true],
+        ['echo x &&& echo y', true], ['echo x ||| echo y', true],
         ['echo x && && echo y', true], ["echo 'unterminated", true],
         ['echo x |', true], ['echo x\\', true],
     ] as const) {
@@ -138,6 +273,11 @@ Deno.test('cts shell: parser preserves empty args and POSIX quote escapes', () =
         deepStrictEqual(scanShellCommand(script), {
             segments: [{ bin: 'node', args: [...args] }], needsShell: false,
         }, script);
+    }
+    for (const whitespace of ['\t', '\v', '\f', '\u00a0', '\u2003', '\u202f', '\ufeff']) {
+        deepStrictEqual(scanShellCommand(`${whitespace}node${whitespace}probe.mjs${whitespace}""${whitespace}`), {
+            segments: [{ bin: 'node', args: ['probe.mjs', ''] }], needsShell: false,
+        }, JSON.stringify(whitespace));
     }
 });
 
@@ -442,6 +582,9 @@ Deno.test('cts shell: bin resolvers distinguish direct scripts, native binaries 
         strictEqual(resolveWinBinEntry(winShim), normalizePath(entry));
 
         const resolver = new BinResolver();
+        writeFileSync(script, 'const value = "$basedir/node_modules/tool/bin/tool.js";\n');
+        strictEqual(resolver.resolveEntry(script).entry, script);
+        strictEqual(resolver.resolveEntry(script).fallback, false);
         const interpreter = joinPaths(root, 'node_modules', '.bin', 'node');
         writeFileSync(interpreter, '#!/usr/bin/env bun\n');
         writeFileSync(unixShim, '#!/bin/sh\nexec "$basedir/node" "$basedir/../tool/bin/tool.js" "$@"\n');
@@ -482,6 +625,35 @@ Deno.test('cts shell: bin resolvers distinguish direct scripts, native binaries 
         ok(nodeShim.includes(' --ext=js run "%~dp0..\\tool\\bin\\node" %*'));
         writeFileSync(winShim, nodeShim);
         strictEqual(resolveWinBinEntry(winShim), extensionless);
+
+        const localJs = joinPaths(root, 'node_modules', '.bin', 'local.js');
+        const linkedJs = joinPaths(root, 'node_modules', '.bin', 'linked-tool');
+        if (Deno.build.os !== 'windows') symlinkSync(entry, linkedJs);
+        writeFileSync(localJs, 'exec "$basedir/../tool/bin/tool.js" "$@"\n');
+        strictEqual(resolver.resolveEntry(localJs).entry, entry);
+        strictEqual(resolver.resolveEntry(localJs).fallback, false);
+        for (const shebang of ['#!/bin/sh', '#!/usr/bin/env sh', '#!/usr/bin/env -S sh -e', '#!/usr/bin/python3', '#!/missing/interpreter', '#!']) {
+            const source = shebang + '\nprintf "shell\\n"\n';
+            writeFileSync(entry, source);
+            writeFileSync(localJs, source);
+            writeFileSync(unixShim, '#!/bin/sh\nexec "$basedir/../tool/bin/tool.js" "$@"\n');
+            const generated = createWinBinShim(entry, '../tool/bin/tool.js');
+            ok(generated.endsWith('\r\n"%~dp0..\\tool\\bin\\tool.js" %*\r\n'), generated);
+            writeFileSync(winShim, 'node "%~dp0..\\tool\\bin\\tool.js" %*');
+            strictEqual(resolveUnixBinScript(entry), null, shebang);
+            strictEqual(resolveUnixBinScript(unixShim), null, shebang);
+            strictEqual(resolveWinBinEntry(winShim), null, shebang);
+            for (const path of [entry, localJs, unixShim, winShim, ...(Deno.build.os === 'windows' ? [] : [linkedJs])]) {
+                const resolved = resolver.resolveEntry(path);
+                strictEqual(resolved.fallback, true, shebang + ': ' + path);
+                strictEqual(resolved.binPath, path);
+                strictEqual(resolved.bun, undefined);
+            }
+        }
+        writeFileSync(entry, 'console.log("tool");\n');
+        strictEqual(resolver.resolveEntry(unixShim).entry, entry);
+        strictEqual(resolver.resolveEntry(unixShim).fallback, false);
+        strictEqual(resolveWinBinEntry(winShim), entry);
 
         writeFileSync(winShim, createWinBinShim(elf, '../../opencode.exe'));
         strictEqual(resolver.resolveEntry(winShim).fallback, true);
