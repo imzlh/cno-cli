@@ -57,6 +57,11 @@ Deno.test({
     }
     throws(() => zlib.brotliDecompressSync(compressed, { maxOutputLength: 128 }), limited);
     await rejects(decompress(compressed, { maxOutputLength: 128, chunkSize: 64 }), limited);
+    deepStrictEqual(await decompress(compressed, { maxOutputLength: input.length, chunkSize: 64 }), input);
+    const stream = zlib.createBrotliDecompress({ maxOutputLength: 128, chunkSize: 64 });
+    const streamed = collectOutput(stream);
+    stream.end(compressed);
+    deepStrictEqual(await streamed, input);
     const decoder = zlib.createBrotliDecompress({ rejectGarbageAfterEnd: true, chunkSize: 4096 });
     const done = collectOutput(decoder);
     decoder.write(compressed, () => decoder.end('later garbage'));

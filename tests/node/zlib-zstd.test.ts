@@ -37,6 +37,11 @@ Deno.test({
     const tooLarge = { code: 'ERR_BUFFER_TOO_LARGE' };
     throws(() => zstdDecompressSync(sync.buffer, { maxOutputLength: input.length - 1 }), tooLarge);
     await rejects(decompress(sync.buffer, { chunkSize: 4096, maxOutputLength: input.length - 1 }), tooLarge);
+    deepStrictEqual(await decompress(sync.buffer, { chunkSize: 4096, maxOutputLength: input.length }), input);
+    const stream = createZstdDecompress({ maxOutputLength: input.length - 1, chunkSize: 4096 });
+    const streamed = collectOutput(stream);
+    stream.end(sync.buffer);
+    deepStrictEqual(await streamed, input);
 });
 
 Deno.test({
