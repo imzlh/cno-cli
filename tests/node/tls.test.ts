@@ -311,6 +311,33 @@ Deno.test({ name: 'tls: TLSSocket over generic Duplex is passive by default', ti
     strictEqual(errored, false);
 });
 
+Deno.test({ name: 'tls: server handshakeTimeout reports and closes stalled handshakes', timeout: 10000 }, async () => {
+    const { cert, key } = ssl.createSelfSignedCert({ commonName: 'localhost', days: 1 });
+    const server = tls.createServer({ cert, key, handshakeTimeout: 40 });
+    const timeoutError = new Promise<Error & { code?: string }>((resolve, reject) => {
+        server.once('tlsClientError', (error: Error & { code?: string }) => resolve(error));
+        server.once('error', reject);
+    });
+    await listen(server);
+    const addr = server.address();
+    if (!addr || typeof addr === 'string') throw new Error('no port');
+    const client = net.connect(addr.port, '127.0.0.1');
+    client.on('error', () => {});
+    try {
+        const error = await Promise.race([
+            timeoutError,
+            new Promise<never>((_, reject) => setTimeout(() => reject(new Error('handshake timeout did not fire')), 2000)),
+        ]);
+        strictEqual(error.code, 'ERR_TLS_HANDSHAKE_TIMEOUT');
+        await new Promise<void>((resolve, reject) => {
+            server.close(closeError => closeError ? reject(closeError) : resolve());
+        });
+    } finally {
+        client.destroy();
+        if (server.listening) server.close();
+    }
+});
+
 // --- certificate verification --------------------------------------------
 //
 // Every case below is a regression guard: each one previously reported success
