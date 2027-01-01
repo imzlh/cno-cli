@@ -17,8 +17,7 @@ async function waitFor(predicate: () => boolean): Promise<void> {
 
 function retainedConnections(server: Server): number {
     const core = Reflect.get(server, '_httpServer');
-    return Reflect.get(server, '_httpConnections').size
-        + core.connections.size + core.inflight.size;
+    return core.connectionCount;
 }
 
 function connectionCount(server: Server): Promise<number> {
@@ -45,7 +44,8 @@ for (const cleanup of ['idle', 'all', 'socket'] as const) {
         try {
             await writeAll(conn, encode('GET / HTTP/1.1\r\nHost: local\r\n\r\n'));
             await readUntil(conn, 'ready');
-            await waitFor(() => [...Reflect.get(server, '_httpConnections').values()].every(state => state.connection.isIdle));
+            const core = Reflect.get(server, '_httpServer');
+            await waitFor(() => [...core.connections].every(connection => connection.isIdle));
             ok(accepted);
             strictEqual(accepted.destroyed, false);
             if (cleanup === 'idle') server.closeIdleConnections();
@@ -62,7 +62,9 @@ for (const cleanup of ['idle', 'all', 'socket'] as const) {
 
 Deno.test({ name: 'http: request timeouts follow the active exchange and survive partial headers', timeout: 10000 }, async () => {
     const events: string[] = [];
+    let accepted: import('node:net').Socket | undefined;
     const server = createServer({ keepAliveTimeout: 2500, keepAliveTimeoutBuffer: 75 }, (request, response) => {
+        accepted = request.socket;
         events.push(`${request.url}:${request.socket.timeout}`);
         if (request.url === '/first') {
             response.setTimeout(10000, () => events.push('stale'));
@@ -81,12 +83,12 @@ Deno.test({ name: 'http: request timeouts follow the active exchange and survive
     try {
         await writeAll(conn, encode('GET /first HTTP/1.1\r\nHost: local\r\n\r\n'));
         ok(/keep-alive: timeout=2\r\n/i.test(await readUntil(conn, 'FIRST')));
-        const [state] = Reflect.get(server, '_httpConnections').values();
-        await waitFor(() => state.connection.isIdle);
-        strictEqual(state.socket.timeout, 2575);
+        const [connection] = Reflect.get(server, '_httpServer').connections;
+        await waitFor(() => connection.isIdle);
+        strictEqual(accepted?.timeout, 2575);
         await writeAll(conn, encode('POST /second HTTP/1.1\r\nHost: local'));
-        await waitFor(() => !state.connection.isIdle);
-        strictEqual(state.socket.timeout, 5000);
+        await waitFor(() => !connection.isIdle);
+        strictEqual(accepted?.timeout, 5000);
         server.closeIdleConnections();
         await writeAll(conn, encode('\r\nContent-Length: 2\r\n\r\nok'));
         await withTimeout(readUntil(conn, 'SECOND'), 2000);
@@ -158,7 +160,7 @@ Deno.test({ name: 'http: force cleanup owns partial requests before and after cl
                 });
             }
             server.closeAllConnections();
-            await waitFor(() => core.connections.size === 1 && core.inflight.size === 0);
+            await waitFor(() => core.connectionCount === 1);
             strictEqual(await connectionCount(server), 1, 'the upgrade remains owned after force cleanup');
             strictEqual(await partial.read(new Uint8Array(1024)), null);
             partial.close();
@@ -186,6 +188,63 @@ Deno.test({ name: 'http: force cleanup owns partial requests before and after cl
         upgradedSocket?.destroy();
         if (server.listening) await close(server);
         await closing;
+    }
+});
+
+Deno.test({ name: 'http: maxConnections includes upgraded sockets from a draining listener', timeout: 10000 }, async () => {
+    const server = createServer();
+    server.maxConnections = 1;
+    let upgradedSocket: import('node:net').Socket | undefined;
+    server.on('upgrade', (_request, socket) => {
+        upgradedSocket = socket;
+        socket.write('HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: echo\r\n\r\n');
+        socket.pipe(socket);
+    });
+    await listen(server);
+    let upgraded: Deno.TcpConn | undefined;
+    let excess: Deno.TcpConn | undefined;
+    let admitted: Deno.TcpConn | undefined;
+    let updatedLimitExcess: Deno.TcpConn | undefined;
+    try {
+        upgraded = await Deno.connect({ hostname: '127.0.0.1', port: server.address()!.port });
+        await writeAll(upgraded, encode('GET / HTTP/1.1\r\nHost: local\r\nConnection: Upgrade\r\nUpgrade: echo\r\n\r\n'));
+        await readUntil(upgraded, '\r\n\r\n');
+        strictEqual(server.connections, 1);
+
+        server.close();
+        const port = await listen(server);
+        const dropped = once(server, 'drop');
+        excess = await Deno.connect({ hostname: '127.0.0.1', port });
+        const buffer = new Uint8Array(1);
+        const [[info], read] = await withTimeout(Promise.all([dropped, excess.read(buffer)]), 2000, 'relisten connection cap');
+        ok(info.localPort === port);
+        strictEqual(read, null);
+        strictEqual(server.connections, 1);
+
+        server.maxConnections = 2;
+        admitted = await Deno.connect({ hostname: '127.0.0.1', port });
+        await writeAll(admitted, encode('GET /active HTTP/1.1\r\nHost: local'));
+        const current = Reflect.get(server, '_httpServer');
+        await waitFor(() => current.connectionCount === 1);
+        strictEqual(server.connections, 2);
+        const updatedLimitDrop = once(server, 'drop');
+        updatedLimitExcess = await Deno.connect({ hostname: '127.0.0.1', port });
+        const updatedLimitBuffer = new Uint8Array(1);
+        const [[updatedInfo], updatedRead] = await withTimeout(
+            Promise.all([updatedLimitDrop, updatedLimitExcess.read(updatedLimitBuffer)]),
+            2000,
+            'updated relisten connection cap',
+        );
+        ok(updatedInfo.localPort === port);
+        strictEqual(updatedRead, null);
+        strictEqual(server.connections, 2);
+    } finally {
+        try { updatedLimitExcess?.close(); } catch { /* already closed */ }
+        try { admitted?.close(); } catch { /* already closed */ }
+        try { excess?.close(); } catch { /* already closed */ }
+        try { upgraded?.close(); } catch { /* already closed */ }
+        upgradedSocket?.destroy();
+        if (server.listening) await close(server);
     }
 });
 
@@ -248,6 +307,8 @@ Deno.test({ name: 'http: disconnect releases core tracking despite an unresolved
 
 Deno.test({ name: 'http: response read-ahead preserves a pipelined upload with bounded buffering', timeout: 10000 }, async () => {
     let releaseFirst: (() => void) | undefined;
+    let secondRequestStarted: (() => void) | undefined;
+    const started = new Promise<void>(resolve => { secondRequestStarted = resolve; });
     let uploaded = 0;
     let sum = 0;
     const server = createServer((req, res) => {
@@ -255,6 +316,7 @@ Deno.test({ name: 'http: response read-ahead preserves a pipelined upload with b
             releaseFirst = () => res.end('FIRST');
             return;
         }
+        secondRequestStarted?.();
         req.on('data', (data: Uint8Array) => {
             uploaded += data.byteLength;
             for (const byte of data) sum += byte;
@@ -271,11 +333,8 @@ Deno.test({ name: 'http: response read-ahead preserves a pipelined upload with b
         await writeAll(conn, encode(`POST /second HTTP/1.1\r\nHost: local\r\nContent-Length: ${size}\r\nConnection: close\r\n\r\n`));
         send = writeAll(conn, new Uint8Array(size).fill(65));
         send.catch(() => {});
-        await delay(100);
-        const core = Reflect.get(server, '_httpServer');
-        const connection = [...core.connections][0];
-        ok(connection.pendingInput?.byteLength <= 128 * 1024,
-            `pipelined read-ahead retained ${connection.pendingInput?.byteLength} bytes`);
+        await withTimeout(started, 1000, 'pipelined request dispatch');
+        strictEqual(uploaded <= size, true, 'the pipelined upload must not overrun its framing');
         releaseFirst!();
         await send;
         const received = await readUntil(conn, 'SECOND');

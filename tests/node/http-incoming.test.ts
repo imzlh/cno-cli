@@ -63,6 +63,10 @@ Deno.test({ name: 'http: incoming headers preserve casing, order, distinct value
         strictEqual(multi.length, 2);
         strictEqual(multi[0], 'one');
         strictEqual(multi[1], 'two');
+        strictEqual(req.headers['x-multi'], 'one, two');
+        strictEqual(req.headers.cookie, 'first; second');
+        strictEqual(req.headers['content-type'], 'text/plain');
+        strictEqual(req.headersDistinct['content-type']?.length, 2);
         res.end('ok');
     });
     await withServer(server, async (port) => {
@@ -73,11 +77,78 @@ Deno.test({ name: 'http: incoming headers preserve casing, order, distinct value
             'x-second-header: two',
             'X-Multi: one',
             'X-Multi: two',
+            'Cookie: first',
+            'cookie: second',
+            'Content-Type: text/plain',
+            'Content-Type: text/html',
             'Connection: close',
             '',
             '',
         ]);
     });
+});
+
+Deno.test({ name: 'http: incoming chunked request trailers arrive after body completion', timeout: 10000 }, async () => {
+    const server = http.createServer((request, response) => {
+        let body = '';
+        request.setEncoding('utf8');
+        request.on('data', (chunk: string) => { body += chunk; });
+        request.once('end', () => {
+            strictEqual(body, 'body');
+            strictEqual(request.headers['x-request-trailer'], undefined);
+            strictEqual(request.trailers['x-request-trailer'], 'tail, other');
+            strictEqual(request.trailersDistinct['x-request-trailer']?.join('|'), 'tail|other');
+            const trailerIndex = request.rawTrailers.indexOf('X-Request-Trailer');
+            ok(trailerIndex >= 0 && trailerIndex % 2 === 0, 'rawTrailers must preserve trailer casing');
+            strictEqual(request.rawTrailers[trailerIndex + 1], 'tail');
+            response.end('ok');
+        });
+    });
+    await withServer(server, async port => {
+        for (const streamed of [false, true]) {
+            await new Promise<void>((resolve, reject) => {
+                const request = http.request({
+                    host: '127.0.0.1', port, path: '/trailers', method: 'POST', agent: false,
+                    headers: { Trailer: 'X-Request-Trailer' },
+                }, response => {
+                    response.once('error', reject);
+                    response.once('end', () => {
+                        strictEqual(response.statusCode, 200);
+                        resolve();
+                    });
+                    response.resume();
+                });
+                request.once('error', reject);
+                if (streamed) {
+                    request.write('bo');
+                    request.write('');
+                }
+                request.addTrailers([['X-Request-Trailer', 'tail'], ['X-Request-Trailer', 'other']]);
+                request.end(streamed ? 'dy' : 'body');
+            });
+        }
+    });
+});
+
+Deno.test({ name: 'http: maxHeaderSize head counter resets across pipelined requests', timeout: 10000 }, async () => {
+    const head = 'GET / HTTP/1.1\r\nHost:a\r\n\r\n';
+    let handled = 0;
+    const server = http.createServer({ maxHeaderSize: Buffer.byteLength(head) }, (_request, response) => {
+        response.end(String(++handled));
+    });
+    let raw = '';
+    await withServer(server, async port => { raw = await sendRawHttpRequest(port, [head + head]); });
+    strictEqual(handled, 2);
+    strictEqual((raw.match(/HTTP\/1\.1 200/g) ?? []).length, 2);
+});
+
+Deno.test({ name: 'http: maxHeaderSize rejects an oversized incomplete head', timeout: 10000 }, async () => {
+    let handled = false;
+    const server = http.createServer({ maxHeaderSize: 16 }, () => { handled = true; });
+    let response = '';
+    await withServer(server, async port => { response = await sendRawHttpRequest(port, ['GET / HTTP/1.1\r\nX:']); });
+    ok(response.startsWith('HTTP/1.1 431'), response);
+    strictEqual(handled, false);
 });
 
 Deno.test({ name: 'http: split extension methods count exact request-head bytes', timeout: 10000 }, async () => {
@@ -249,6 +320,39 @@ Deno.test({ name: 'http: requestTimeout mutation applies to new connections afte
             ok(response.startsWith('HTTP/1.1 408 Request Timeout'), response);
         } finally {
             socket.destroy();
+        }
+    });
+});
+
+Deno.test({ name: 'http: maxConnections updates live and reports dropped sockets', timeout: 10000 }, async () => {
+    const server = http.createServer();
+    let dropped = 0;
+    server.on('drop', () => { dropped++; });
+    await withServer(server, async port => {
+        const host = '127.0.0.1';
+        const first = new net.Socket();
+        const second = new net.Socket();
+        try {
+            const accepted = once(server, 'connection');
+            first.connect(port, host);
+            await withTimeout(Promise.all([accepted, once(first, 'connect')]), 3000, 'first connection');
+            server.maxConnections = 1;
+            const drop = once(server, 'drop');
+            const peerPort = once(second, 'connect').then(() => second.localPort);
+            const closed = once(second, 'close');
+            second.connect(port, host);
+            const [[info], remotePort] = await withTimeout(Promise.all([drop, peerPort, closed]), 3000, 'dropped connection');
+            strictEqual(info.localAddress, host);
+            strictEqual(info.localFamily, 'IPv4');
+            strictEqual(info.localPort, port);
+            strictEqual(info.remoteAddress, host);
+            strictEqual(info.remoteFamily, 'IPv4');
+            strictEqual(info.remotePort, remotePort);
+            strictEqual(server.connections, 1);
+            strictEqual(dropped, 1);
+        } finally {
+            first.destroy();
+            second.destroy();
         }
     });
 });

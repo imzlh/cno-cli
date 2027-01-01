@@ -703,36 +703,52 @@ Deno.test({
     timeout: 10000,
 }, async () => {
     let socketLocalPort = 0;
-    let writeCode: string | undefined;
-    let writeDone: () => void;
-    const writeGate = new Promise<void>((r) => { writeDone = r; });
+    const events: string[] = [];
 
     const server = http.createServer((req, res) => {
         const sock = req.socket;
+        const mode = req.url?.slice(1);
         ok(sock, 'req.socket must exist');
         const addr = sock.address();
         if (addr && typeof addr === 'object' && 'port' in addr) {
             socketLocalPort = addr.port;
         }
-        // Absorb socket 'error' so the dual-write fault is not unhandled.
-        sock.once('error', () => {});
-        // Core owns the wire — app write must fail with a structured code.
-        sock.write('hijack', (err) => {
-            writeCode = err && typeof err === 'object' && 'code' in err
-                ? String(Reflect.get(err, 'code'))
-                : undefined;
-            writeDone();
-        });
-        res.end('ok');
+        if (mode !== 'finish') {
+            sock.once('error', (error: NodeJS.ErrnoException) => {
+                events.push('error');
+                strictEqual(error.code, 'ERR_SOCKET_HTTP_SERVER');
+                strictEqual(error.syscall, 'write');
+                strictEqual(sock.destroyed, false);
+                strictEqual(sock.writableEnded, false);
+                res.end('ok');
+            });
+        }
+        const callback = (error?: Error | null) => {
+            events.push('callback');
+            if (mode === 'finish') {
+                strictEqual(error ?? null, null);
+                res.end('ok');
+            } else strictEqual((error as NodeJS.ErrnoException)?.code, 'ERR_SOCKET_HTTP_SERVER');
+        };
+        if (mode === 'write') strictEqual(sock.write('hijack', callback), false);
+        else if (mode === 'end') strictEqual(sock.end(Buffer.from('hijack'), callback), sock);
+        else if (mode === 'encoded-end') strictEqual(sock.end('hijack', 'utf8', callback), sock);
+        else if (mode === 'empty-end') strictEqual(sock.end('', callback), sock);
+        else strictEqual(sock.end(callback), sock);
+        events.push('return');
+        strictEqual(events.join(','), 'return');
+        strictEqual(sock.writableEnded, mode === 'finish');
     });
 
     await withServer(server, async (port) => {
-        const result = await get(`http://127.0.0.1:${port}/`);
-        strictEqual(result.status, 200);
-        strictEqual(result.body, 'ok');
-        await writeGate;
-        ok(socketLocalPort > 0, 'facade address() must report local port');
-        strictEqual(writeCode, 'ERR_SOCKET_HTTP_SERVER');
+        for (const mode of ['write', 'end', 'encoded-end', 'empty-end', 'finish']) {
+            events.length = 0;
+            const result = await withTimeout(get(`http://127.0.0.1:${port}/${mode}`), 1000, mode);
+            strictEqual(result.status, 200);
+            strictEqual(result.body, 'ok');
+            ok(socketLocalPort > 0, 'facade address() must report local port');
+            strictEqual(events.join(','), mode === 'finish' ? 'return,callback' : 'return,callback,error');
+        }
     });
 });
 
@@ -808,8 +824,7 @@ Deno.test({ name: 'http: short-lived core connections release Node socket facade
             });
         }
         await withTimeout(connectionsClosed, 5000, 'all short-lived HTTP connections close');
-        const tracked = Reflect.get(server, '_httpConnections');
-        strictEqual(tracked.size, 0, 'all short-lived HTTP socket facades must be released');
+        strictEqual(server.connections, 0, 'all short-lived HTTP socket facades must be released');
     });
 });
 
@@ -841,10 +856,10 @@ Deno.test({ name: 'http: keep-alive reuses one facade and releases it at termina
         await request();
         strictEqual(timeouts.join(','), '0,0', 'a pooled socket must not retain a previous response timeout');
         strictEqual(sockets.size, 1, 'keep-alive requests must share one Node facade');
-        strictEqual(Reflect.get(server, '_httpConnections').size, 1);
+        strictEqual(server.connections, 1);
         agent.destroy();
         await withTimeout(socketClosed, 3000, 'destroyed keep-alive server socket close');
-        strictEqual(Reflect.get(server, '_httpConnections').size, 0);
+        strictEqual(server.connections, 0);
     } finally {
         agent.destroy();
         await close(server);

@@ -3,6 +3,7 @@ import * as http from 'node:http';
 import * as net from 'node:net';
 import type { Duplex } from 'node:stream';
 import { promiseHooks } from 'node:v8';
+import { rawExchange, text } from '../_helpers/http-response.ts';
 import { close as tcpClose, listen, withServer as withTcpServer } from '../_helpers/network.ts';
 
 // --- helpers ---------------------------------------------------------------
@@ -309,6 +310,27 @@ Deno.test({ name: 'http: multiple res.write yields chunked body', timeout: 10000
     await withHttpServer(server, async (port) => {
         const r = await httpGet(`http://127.0.0.1:${port}/`);
         strictEqual(r.body, 'hello world');
+    });
+});
+
+Deno.test({ name: 'http: addTrailers replaces the block and preserves ordered duplicates', timeout: 10000 }, async () => {
+    const server = http.createServer((_req, res) => {
+        res.setHeader('Trailer', 'X-Trailer, X-Empty');
+        res.setHeader('Content-Length', '4');
+        throws(() => res.end('body'), { code: 'ERR_HTTP_TRAILER_INVALID' });
+        strictEqual(res.writableEnded, false);
+        res.removeHeader('Content-Length');
+        throws(() => res.addTrailers({ 'X-Bad': ['ok', 'bad\nvalue'] }), { code: 'ERR_INVALID_CHAR' });
+        res.addTrailers({ 'X-Old': 'discarded' });
+        const entries: [string, string][] = [['X-Trailer', 'a'], ['X-Empty', ''], ['x-trailer', 'b']];
+        res.addTrailers(entries);
+        entries[0][1] = 'mutated';
+        res.end('body');
+    });
+    await withHttpServer(server, async (port) => {
+        const wire = text(await rawExchange(port, 'GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n'));
+        ok(/(?:^|\r\n)transfer-encoding: chunked\r\n/i.test(wire));
+        ok(wire.endsWith('4\r\nbody\r\n0\r\nX-Trailer: a\r\nX-Empty: \r\nx-trailer: b\r\n\r\n'), wire);
     });
 });
 
@@ -627,6 +649,34 @@ Deno.test({ name: 'http: client CONNECT treats first 1xx response as tunnel head
         ok(result.head.startsWith('HTTP/1.1 200 Connection Established'), 'final response must remain in tunnel head');
         ok(result.head.endsWith('TUNNEL'), 'tunnel bytes must remain in head');
         strictEqual(result.echo, 'echo:ping');
+    });
+});
+
+Deno.test({ name: 'http: CONNECT and upgrade responses are complete and attached to request', timeout: 10000 }, async () => {
+    const server = net.createServer((socket) => {
+        socket.once('data', (data) => {
+            const request = data.toString();
+            if (request.startsWith('CONNECT ')) {
+                socket.end('HTTP/1.1 200 Connection Established\r\n\r\n');
+            } else {
+                socket.end('HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: test\r\n\r\n');
+            }
+        });
+    });
+    await withTcpServer(server, async (port) => {
+        for (const [method, event] of [['CONNECT', 'connect'], ['GET', 'upgrade']] as const) {
+            const result = await new Promise<{ complete: boolean; attached: boolean }>((resolve, reject) => {
+                const req = http.request({ host: '127.0.0.1', port, method, path: method === 'CONNECT' ? 'example.com:443' : '/', headers: method === 'GET' ? { Connection: 'Upgrade', Upgrade: 'test' } : undefined });
+                req.once(event, (response: http.IncomingMessage, socket: Duplex) => {
+                    resolve({ complete: response.complete, attached: req.res === response });
+                    socket.destroy();
+                });
+                req.once('error', reject);
+                req.end();
+            });
+            strictEqual(result.complete, true);
+            strictEqual(result.attached, true);
+        }
     });
 });
 
