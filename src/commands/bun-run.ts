@@ -107,7 +107,7 @@ async function runBin(
     const env = taskShellEnv({}, os.cwd);
     if (child.cacheDir) env.CTS_CACHE_DIR = child.cacheDir;
     const code = argv
-        ? await runTaskChild(argv, env, os.cwd)
+        ? await runTaskChild(argv, env, os.cwd, ChildSignalMode.Passthrough)
         : await spawnBinary(bin, args, env, os.cwd, child.cacheDir, child, {
             resolved,
             noInstall: true,

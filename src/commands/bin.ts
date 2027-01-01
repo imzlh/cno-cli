@@ -1,13 +1,12 @@
 // bin.ts — `cno exec <binary>` entry point
 
-import { BinResolver, binRunArgv, type ResolvedBin } from '../tasks';
+import { BinResolver, ChildSignalMode, binRunArgv, runTaskChild, type ResolvedBin } from '../tasks';
 import { uname } from '../../cts/src/utils/platform';
 import { commandOptionTokensFor, flagsFromOptions, type ParsedCli } from '../cli';
 import { CACHE_PACKAGE_STORE_ONLY_ENV } from './cache-mode';
 
 const os = import.meta.use('os');
 const console = import.meta.use('console');
-const process = import.meta.use('process');
 const asyncfs = import.meta.use('asyncfs');
 
 type BinaryInvocation = Pick<ParsedCli, 'kernelArgs' | 'kernelOptions' | 'flags' | 'commandOptions'>;
@@ -39,7 +38,7 @@ export async function spawnBinary(
     const requestedCacheDir = cacheDir ?? (typeof flags['cache-dir'] === 'string' ? flags['cache-dir'] : undefined);
     // --lock-dir controls lock persistence only; the executable resolves from cwd.
     const lockDir = typeof flags['lock-dir'] === 'string' ? flags['lock-dir'] : cwd;
-    let resolver = new BinResolver(undefined, { cacheDir: requestedCacheDir });
+    const resolver = new BinResolver(undefined, { cacheDir: requestedCacheDir });
     let resolved = options.resolved === undefined ? resolver.resolve(binName, cwd, { global: true }) : options.resolved;
     if (!resolved) {
         if (options.noInstall) {
@@ -61,10 +60,9 @@ export async function spawnBinary(
         cacheArgs.push(`--lock-dir=${lockDir}`);
         cacheArgs.push(...commandOptionTokensFor(invocation, 'cache'));
         cacheArgs.push(packageSpec);
-        const cacheCode = await rawExec(cacheArgs, cacheEnv, cwd);
+        const cacheCode = await runTaskChild(cacheArgs, cacheEnv, cwd, ChildSignalMode.Passthrough);
         if (cacheCode !== 0) return cacheCode;
 
-        resolver = new BinResolver(undefined, { cacheDir: requestedCacheDir });
         resolved = resolver.resolve(binName, cwd, { global: true });
         if (!resolved) {
             console.error(resolver.explain(binName) ?? `Command '${binName}' could not be resolved.`);
@@ -78,23 +76,14 @@ export async function spawnBinary(
 
     if (resolved.fallback) {
         if (resolved.binPath.toLowerCase().endsWith('.cmd') || resolved.binPath.toLowerCase().endsWith('.bat') || uname.sysname.includes('Windows')) {
-            return rawExec(['cmd', '/c', resolved.binPath, ...args], mergedEnv, cwd);
+            return runTaskChild(['cmd', '/c', resolved.binPath, ...args], mergedEnv, cwd, ChildSignalMode.Passthrough);
         }
         await chmodExecutableQuietly(resolved.binPath);
-        return rawExec([resolved.binPath, ...args], mergedEnv, cwd);
+        return runTaskChild([resolved.binPath, ...args], mergedEnv, cwd, ChildSignalMode.Passthrough);
     }
 
     const runOptions = childCacheDir ? [`--cache-dir=${childCacheDir}`] : [];
     runOptions.push(`--lock-dir=${lockDir}`, ...commandOptionTokensFor(invocation, 'run'));
     const argv = binRunArgv(resolved, args, invocation.kernelArgs, options.bun, runOptions);
-    return rawExec(argv, mergedEnv, cwd);
-}
-
-async function rawExec(argv: string[], env: Record<string, string>, cwd: string): Promise<number> {
-    const child = process.spawn(argv, {
-        stdin: 'inherit', stdout: 'inherit', stderr: 'inherit',
-        env, cwd,
-    });
-    const info = await child.wait();
-    return info.term_signal === null ? info.exit_status : 128 + info.term_signal;
+    return runTaskChild(argv, mergedEnv, cwd, ChildSignalMode.Passthrough);
 }

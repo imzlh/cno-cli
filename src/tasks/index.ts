@@ -33,6 +33,11 @@ const taskTerminalSignalNames = [
     'SIGINT', 'SIGQUIT', 'SIGTSTP', 'SIGTTIN', 'SIGTTOU',
 ] as const;
 
+export enum ChildSignalMode {
+    Task,
+    Passthrough,
+}
+
 interface TaskPackageMetadata {
     path: string;
     name?: string;
@@ -562,8 +567,9 @@ async function runSystemShell(script: string, session: ShellSession, forwardedAr
 }
 
 interface InternalTaskCommand {
-    result: Promise<number>;
+    result: number | Promise<number>;
     child?: CModuleProcess.ChildProcess;
+    termSignal?: CModuleSignals.Signal | null;
     stdin?: CModuleProcess.Pipe;
     stdout?: CModuleProcess.Pipe | Uint8Array;
     upstream?: CModuleProcess.Pipe;
@@ -741,6 +747,7 @@ function startInternalTaskCommand(
     resolver: BinResolver,
     forwardedArgs: string[],
     bun?: BunfigRunOptions,
+    beforeSpawn?: () => void,
 ): InternalTaskCommand {
     const { assignments, argv, assignmentOnly } = expandTaskCommand(command, session.env, !!bun);
     const stage: InternalTaskCommand = { result: 1, exited: false };
@@ -764,6 +771,7 @@ function startInternalTaskCommand(
 
             const childEnv = { ...session.env, ...assignments };
             const concrete = resolveInternalTaskArgv(argv, resolver, session, forwardedArgs, bun);
+            beforeSpawn?.();
             const child = process.spawn(concrete, {
                 stdin: pipedInput ? 'pipe' : 'inherit',
                 stdout: captureOutput ? 'pipe' : redirectFd ?? 'inherit',
@@ -777,6 +785,7 @@ function startInternalTaskCommand(
             stage.result = Promise.resolve().then(async () => {
                 const info = await child.wait();
                 stage.exited = true;
+                stage.termSignal = info.term_signal;
                 return taskExitCode(info);
             }).finally(() => {
                 stage.stdin?.close();
@@ -829,6 +838,13 @@ async function executeInternalTaskPipeline(
     const pumps: Promise<void>[] = [];
     const reaping: Promise<unknown>[] = [];
     const isolatedStages = pipeline.commands.length > 1;
+    let settled = false;
+    let interrupted = false;
+    let primaryExitCode: number | undefined;
+    let closeSignals: ((code?: number) => void) | undefined;
+    const beforeSpawn = bun ? () => {
+        closeSignals ??= guardTaskSignals(['SIGINT'], () => { interrupted = true; });
+    } : undefined;
     try {
         for (let i = 0; i < pipeline.commands.length; i++) {
             const capture = i + 1 < pipeline.commands.length;
@@ -841,7 +857,7 @@ async function executeInternalTaskPipeline(
                 }
                 : session;
             stages.push(startInternalTaskCommand(
-                pipeline.commands[i]!, i > 0, capture, stageSession, resolver, forwardedArgs, bun,
+                pipeline.commands[i]!, i > 0, capture, stageSession, resolver, forwardedArgs, bun, beforeSpawn,
             ));
         }
         for (let index = 1; index < stages.length; index++) {
@@ -854,8 +870,9 @@ async function executeInternalTaskPipeline(
             if (target.stdin) pumps.push(pumpTaskOutput(source, target));
         }
         const [codes] = await Promise.all([Promise.all(stages.map(stage => stage.result)), ...pumps]);
+        settled = true;
         session.status = codes[codes.length - 1] ?? 0;
-        return isolatedStages ? session.status : session.exitCode ?? session.status;
+        return primaryExitCode = isolatedStages ? session.status : session.exitCode ?? session.status;
     } catch (error) {
         console.error('[task] Pipeline failed: ' + errMsg(error));
         for (const stage of stages) {
@@ -863,13 +880,24 @@ async function executeInternalTaskPipeline(
             try { stage.child?.kill(signals.signals.SIGKILL); } catch {}
             if (stage.child) reaping.push(Promise.resolve().then(() => stage.child!.wait()));
         }
-        return session.status = 1;
+        return primaryExitCode = session.status = 1;
     } finally {
-        for (const stage of stages) {
-            stage.stdin?.close();
-            if (stage.stdout && !(stage.stdout instanceof Uint8Array)) stage.stdout.close();
+        try {
+            for (const stage of stages) {
+                stage.stdin?.close();
+                if (stage.stdout && !(stage.stdout instanceof Uint8Array)) stage.stdout.close();
+            }
+        } finally {
+            try {
+                if (!settled) await Promise.allSettled([...stages.map(stage => stage.result), ...pumps, ...reaping]);
+            } finally {
+                closeSignals?.(primaryExitCode);
+            }
         }
-        await Promise.allSettled([...stages.map(stage => stage.result), ...pumps, ...reaping]);
+        if (interrupted && stages[stages.length - 1]?.termSignal === signals.signals.SIGINT) {
+            session.exitCode = 128 + signals.signals.SIGINT;
+            process.kill(os.pid, signals.signals.SIGINT);
+        }
     }
 }
 
@@ -1060,53 +1088,58 @@ function taskExitCode(info: CModuleProcess.ExitInfo): number {
     return 128 + info.term_signal;
 }
 
+function guardTaskSignals(
+    names: readonly string[],
+    onSignal: (signal: CModuleSignals.Signal) => void,
+): (code?: number) => void {
+    const guards: CModuleSignals.SignalHandler[] = [];
+    for (const signalNumber of availableTaskSignalNumbers(names)) {
+        try {
+            guards.push(signals.signal(signalNumber, () => onSignal(signalNumber)));
+        } catch {}
+    }
+    return code => {
+        const errors: unknown[] = [];
+        for (const guard of guards) {
+            try { guard.close(); } catch (error) { errors.push(error); }
+        }
+        if (code === 0 && errors.length > 0) throw errors[0];
+    };
+}
+
 export async function runTaskChild(
     argv: string[],
     env: Record<string, string>,
     cwd: string,
+    signalMode = ChildSignalMode.Task,
 ): Promise<number> {
-    const signalGuards: CModuleSignals.SignalHandler[] = [];
+    const passthrough = signalMode === ChildSignalMode.Passthrough;
     const termSignal = signals.signals.SIGTERM;
     let primaryExitCode: number | undefined;
+    let info: CModuleProcess.ExitInfo;
     let child: CModuleProcess.ChildProcess | undefined;
-    if (typeof termSignal === 'number') {
-        try {
-            signalGuards.push(signals.signal(termSignal, () => {
-                child?.kill(termSignal);
-            }));
-        } catch {
-            // A platform may not support SIGTERM listeners.
-        }
-    }
-    for (const signalNumber of availableTaskSignalNumbers(taskTerminalSignalNames)) {
-        try {
-            signalGuards.push(signals.signal(signalNumber, () => {}));
-        } catch {
-            // A platform may reject an individual terminal signal.
-        }
-    }
+    const closeSignals = guardTaskSignals(
+        passthrough ? ['SIGHUP', 'SIGINT', 'SIGQUIT', 'SIGTERM'] : ['SIGTERM', ...taskTerminalSignalNames],
+        signal => {
+            if (passthrough || signal === termSignal) child?.kill(signal);
+        },
+    );
 
     try {
         child = process.spawn(argv, {
             stdin: 'inherit', stdout: 'inherit', stderr: 'inherit',
             env, cwd,
         });
-        primaryExitCode = taskExitCode(await child.wait());
-        return primaryExitCode;
+        info = await child.wait();
+        primaryExitCode = taskExitCode(info);
     } finally {
-        const closeErrors: unknown[] = [];
-        for (const guard of signalGuards) {
-            try {
-                guard.close();
-            } catch (error) {
-                closeErrors.push(error);
-            }
-        }
-        // Preserve the child/spawn failure. A cleanup failure is actionable
-        // only when the task itself completed successfully; in particular,
-        // do not turn a real non-zero child status into a thrown cleanup error.
-        if (primaryExitCode === 0 && closeErrors.length > 0) throw closeErrors[0];
+        closeSignals(primaryExitCode);
     }
+    if (passthrough && !isWindows && info.term_signal !== null &&
+        Object.values(signals.signals).includes(info.term_signal)) {
+        process.kill(os.pid, info.term_signal);
+    }
+    return primaryExitCode;
 }
 
 export class TaskRunner {
