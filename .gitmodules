@@ -15,4 +15,4 @@
 	url = https://github.com/imzlh/cno-stdhttp
 [submodule "ext-oxc"]
 	path = ext-oxc
-	url = https://github.com/imzlh/cjs-ext-oxc
+	url = https://github.com/imzlh/cno-ext-oxc
