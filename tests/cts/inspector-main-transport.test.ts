@@ -1,4 +1,5 @@
 import { deepStrictEqual, ok, rejects, strictEqual } from 'node:assert';
+import { Buffer } from 'node:buffer';
 import { Serializer } from '../../src/inspector/main/remote-object.ts';
 import { MainEndpoint } from '../../src/inspector/transport/main-endpoint.ts';
 import { WorkerEndpoint } from '../../src/inspector/transport/worker-endpoint.ts';
@@ -7,6 +8,7 @@ import { ChannelRecv, Step } from '../../src/inspector/shared/native.ts';
 import { PipeKind, WorkerEvent, type PipeMsg } from '../../src/inspector/shared/wire.ts';
 
 const debug = import.meta.use('debug');
+const engine = import.meta.use('engine');
 
 class FakePipe {
     peer: FakePipe | null = null;
@@ -275,6 +277,154 @@ Deno.test('inspector serializer: previews and property descriptors include own d
     strictEqual(computed.isOwn, true);
     strictEqual(computed.get?.type, 'function');
     strictEqual(computed.value, undefined);
+});
+
+Deno.test('inspector serializer: typed array bounds preserve descriptors and non-index fallbacks', () => {
+    const serializer = new Serializer();
+    const symbol = Symbol('typed array');
+    for (const length of [4, 5, 6]) {
+        const view = new Uint8Array(length).fill(7);
+        strictEqual(serializer.serialize(view, 'typed arrays', { preview: true }).preview!.overflow, length > 5);
+        Object.defineProperty(view, 'tail', { value: 'tail', enumerable: true });
+        Reflect.set(view, symbol, 'symbol value');
+        const remote = serializer.serialize(view, 'typed arrays', { preview: true });
+        deepStrictEqual(remote.preview!.properties.map(property => property.name),
+            length === 4 ? ['0', '1', '2', '3', 'tail'] : ['0', '1', '2', '3', '4']);
+        strictEqual(remote.preview!.overflow, length >= 5);
+        const properties = serializer.getProperties(remote.objectId!, 'typed arrays', false, true);
+        const symbolProperty = properties.result.find(property => property.symbol)!;
+        strictEqual(serializer.resolve(symbolProperty.symbol!.objectId!), symbol);
+        strictEqual(symbolProperty.value!.value, 'symbol value');
+    }
+
+    const backing = new Uint16Array([99, 41, 42, 43, 44, 45, 46, 98]);
+    const large = new Uint8Array(2048).fill(11);
+    let lengthReads = 0;
+    Object.defineProperty(large, 'length', { get() { lengthReads++; return 1; } });
+    const sandbox = new engine.Sandbox();
+    sandbox.initGlobal(['typedarrays']);
+    const foreign = sandbox.call<Uint8Array>('new Uint8Array(501).fill(19)');
+    const previewViews = [
+        new Uint16Array(backing.buffer, 2, 6),
+        new BigInt64Array([21n, 22n, 23n, 24n, 25n, 26n]),
+        Buffer.from([31, 32, 33, 34, 35, 36]),
+        large,
+        foreign,
+    ];
+    const propertyViews = [
+        ...[499, 500, 501].map(length => ({ length, view: new Uint8Array(length).fill(7) })),
+        { length: 501, view: new BigInt64Array(501).fill(23n) },
+        { length: 501, view: Buffer.alloc(501, 31) },
+        { length: 2048, view: large },
+        { length: 501, view: foreign },
+    ];
+    const bounded = new Set<object>([...previewViews, ...propertyViews.filter(({ length }) => length >= 500).map(({ view }) => view)]);
+    const objectKeys = Object.keys;
+    const ownKeys = Reflect.ownKeys;
+    let fullEnumerations = 0;
+    Object.keys = value => {
+        if (bounded.has(value)) fullEnumerations++;
+        return objectKeys(value);
+    };
+    Reflect.ownKeys = value => {
+        if (bounded.has(value)) fullEnumerations++;
+        return ownKeys(value);
+    };
+    try {
+        for (const view of previewViews) {
+            const preview = serializer.serialize(view, 'typed arrays', { preview: true }).preview!;
+            deepStrictEqual(preview.properties, Array.from({ length: 5 }, (_unused, index) => ({
+                name: String(index), type: typeof view[index], value: String(view[index]),
+            })));
+            strictEqual(preview.overflow, true);
+        }
+        for (const { length, view } of propertyViews) {
+            Object.defineProperty(view, 'tail', { value: 'tail', enumerable: true });
+            const remote = serializer.serialize(view, 'typed arrays');
+            const properties = serializer.getProperties(remote.objectId!, 'typed arrays', false, true);
+            deepStrictEqual(properties.result.map(property => property.name),
+                Array.from({ length: 500 }, (_unused, index) => length === 499 && index === 499 ? 'tail' : String(index)));
+            const first = properties.result[0];
+            strictEqual(first.isOwn, true);
+            strictEqual(first.configurable, true);
+            strictEqual(first.enumerable, true);
+            strictEqual(first.writable, true);
+            strictEqual(first.value!.type, typeof view[0]);
+            if (typeof view[0] === 'bigint') strictEqual(first.value!.unserializableValue, `${view[0]}n`);
+            else strictEqual(first.value!.value, view[0]);
+            strictEqual(serializer.resolve(properties.internalProperties![0].value!.objectId!), Object.getPrototypeOf(view));
+        }
+        strictEqual(fullEnumerations, 0, 'bounded typed array queries must not enumerate every index');
+    } finally {
+        Object.keys = objectKeys;
+        Reflect.ownKeys = ownKeys;
+    }
+
+    const child = Object.create(new Uint8Array(501));
+    Object.defineProperties(child, { '0': { value: 99 }, label: { value: 'own' } });
+    const inherited = serializer.getProperties(serializer.add(child, 'typed arrays'), 'typed arrays').result;
+    strictEqual(inherited.length, 500);
+    deepStrictEqual(inherited.slice(0, 4).map(property => [property.name, property.isOwn]),
+        [['0', true], ['label', true], ['1', false], ['2', false]]);
+    strictEqual(inherited[499].name, '498');
+
+    const arrayBufferConstructor = globalThis.ArrayBuffer;
+    Reflect.set(globalThis, 'ArrayBuffer', undefined);
+    try {
+        const ordinary = serializer.serialize({ visible: 1 }, 'typed arrays', { preview: true });
+        strictEqual(ordinary.preview!.properties[0]?.value, '1');
+        const properties = serializer.getProperties(ordinary.objectId!, 'typed arrays', false, true).result;
+        strictEqual(properties.length, 1);
+        strictEqual(properties[0].name, 'visible');
+    } finally {
+        Reflect.set(globalThis, 'ArrayBuffer', arrayBufferConstructor);
+    }
+
+    let getterCalls = 0;
+    const computed = () => { getterCalls++; return 42; };
+    const prototype = Object.create(Uint8Array.prototype);
+    Object.defineProperties(prototype, { inherited: { get: computed }, '0': { get: computed } });
+    Object.setPrototypeOf(large, prototype);
+    Object.defineProperty(large, 'computed', { get: computed });
+    const remote = serializer.serialize(large, 'typed arrays');
+    const accessors = serializer.getProperties(remote.objectId!, 'typed arrays', true);
+    const ownAccessor = accessors.result.find(property => property.name === 'computed')!;
+    strictEqual(ownAccessor.isOwn, true);
+    strictEqual(serializer.resolve(ownAccessor.get!.objectId!), computed);
+    strictEqual(accessors.result.find(property => property.name === 'inherited')!.isOwn, false);
+    strictEqual(accessors.result.some(property => property.name === '0'), false);
+    strictEqual(accessors.internalProperties, undefined);
+    deepStrictEqual(serializer.getProperties(remote.objectId!, 'typed arrays', true, true).result.map(property => property.name),
+        ['length', 'computed']);
+    strictEqual(getterCalls, 0);
+    strictEqual(lengthReads, 0);
+
+    const empty = new Uint8Array(0);
+    const emptyPrototype = Object.create(Uint8Array.prototype);
+    Object.defineProperty(emptyPrototype, 'visible', { get: () => 'prototype value' });
+    Object.setPrototypeOf(empty, emptyPrototype);
+    deepStrictEqual(serializer.serialize(empty, 'typed arrays', { preview: true }).preview!.properties,
+        [{ name: 'visible', type: 'string', value: 'prototype value' }]);
+    const detached = new Uint8Array(new ArrayBuffer(2048));
+    engine.detachArrayBuffer(detached.buffer);
+    for (const view of [new DataView(new ArrayBuffer(8)), detached]) {
+        Object.defineProperty(view, 'tail', { value: 'fallback', enumerable: true });
+        const fallback = serializer.serialize(view, 'typed arrays', { preview: true });
+        deepStrictEqual(fallback.preview!.properties, [{ name: 'tail', type: 'string', value: 'fallback' }]);
+        strictEqual(fallback.preview!.overflow, false);
+        deepStrictEqual(serializer.getProperties(fallback.objectId!, 'typed arrays', false, true).result.map(property => property.name), ['tail']);
+    }
+
+    let proxyEnumerations = 0;
+    const proxy = new Proxy(new Uint8Array(501), {
+        ownKeys(target) { proxyEnumerations++; return Reflect.ownKeys(target); },
+    });
+    const proxyRemote = serializer.serialize(proxy, 'typed arrays', { preview: true });
+    strictEqual(proxyRemote.preview!.properties.length, 5);
+    strictEqual(serializer.getProperties(proxyRemote.objectId!, 'typed arrays', false, true).result.length, 500);
+    strictEqual(proxyEnumerations, 2);
+    serializer.releaseGroup('typed arrays');
+    deepStrictEqual(serializer.memoryUsage(), { objectCount: 0, objectGroupCount: 0 });
 });
 
 Deno.test('inspector serializer: collection previews bound entries, cycles and overflow', () => {

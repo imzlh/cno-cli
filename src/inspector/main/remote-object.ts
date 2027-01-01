@@ -19,6 +19,8 @@ const MAX_STR = 100;
 const MAX_PROPS = 500; // cap getProperties to avoid oversized WS frames
 const MAP_SIZE_GETTER = Object.getOwnPropertyDescriptor(Map.prototype, 'size')!.get!;
 const SET_SIZE_GETTER = Object.getOwnPropertyDescriptor(Set.prototype, 'size')!.get!;
+const ARRAY_BUFFER_IS_VIEW = ArrayBuffer.isView;
+const TYPED_ARRAY_LENGTH_GETTER = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(Uint8Array.prototype), 'length')!.get!;
 interface Entry { value: unknown; group: string }
 
 const MAX_STORE_SIZE = { low: 1000, normal: 3000, high: 10000 }[getMemoryTier()] ?? 3000;
@@ -164,28 +166,26 @@ export class Serializer {
 			return preview;
 		}
 
-			let keys: string[] = [];
-			if (!value || (typeof value !== 'object' && typeof value !== 'function')) return preview;
-			keys = safePropertyNames(value, true);
-			/* Object.keys returns only own enumerable properties, but built-ins
-			 * (Response, Request, URL, ...) keep theirs as prototype getters.
-			 * Walk one level up to surface those in the preview. */
-			if (keys.length === 0) {
-				keys = safePrototypePropertyNames(value);
+		if (!value || (typeof value !== 'object' && typeof value !== 'function')) return preview;
+		let keys = safePropertyKeys(value, MAX_PREVIEW_PROPS + 1, true);
+		/* Object.keys returns only own enumerable properties, but built-ins
+		 * (Response, Request, URL, ...) keep theirs as prototype getters.
+		 * Walk one level up to surface those in the preview. */
+		if (keys.length === 0) {
+			keys = safePrototypePropertyNames(value);
+		}
+		for (let index = 0; index < keys.length; index++) {
+			if (index >= MAX_PREVIEW_PROPS) {
+				preview.overflow = true;
+				break;
 			}
-			for (let i = 0; i < keys.length; i++) {
-				if (i >= MAX_PREVIEW_PROPS) {
-					preview.overflow = true;
-					break;
-				}
-				const k = keys[i];
-				if (k === undefined) continue;
-				const prop = safePropertyValue(value, k);
-				if (!prop.ok) continue;
-				const v = prop.value;
-				preview.properties.push(previewProp(k, v));
-			}
-			return preview;
+			const key = keys[index];
+			if (key === undefined) continue;
+			const prop = safePropertyValue(value, key);
+			if (!prop.ok) continue;
+			preview.properties.push(previewProp(key, prop.value));
+		}
+		return preview;
 	}
 
 	getProperties(objectId: string, group = 'default', accessorPropertiesOnly = false, ownProperties = false): GetPropertiesResponse {
@@ -199,8 +199,7 @@ export class Serializer {
 		let current: object | null = object;
 		while (current && !prototypes.has(current) && prototypes.size < MAX_PROPS && descriptors.length < MAX_PROPS) {
 			prototypes.add(current);
-			let keys: PropertyKey[] = [];
-			try { keys = Reflect.ownKeys(current); } catch {}
+			const keys = safePropertyKeys(current, accessorPropertiesOnly ? Infinity : MAX_PROPS);
 			for (const key of keys) {
 				if (descriptors.length >= MAX_PROPS) break;
 				if (seen.has(key)) continue;
@@ -322,9 +321,16 @@ function safeGetPrototype(value: object): object | null {
 	try { return Object.getPrototypeOf(value) } catch { return null }
 }
 
-function safePropertyNames(value: unknown, enumerable = false): string[] {
+function safePropertyKeys(value: object, limit: number, enumerable: true): string[];
+function safePropertyKeys(value: object, limit: number, enumerable?: false): PropertyKey[];
+function safePropertyKeys(value: object, limit: number, enumerable = false): PropertyKey[] {
 	try {
-		return enumerable ? Object.keys(value as object) : Object.getOwnPropertyNames(value as object);
+		if (ARRAY_BUFFER_IS_VIEW(value) && !engine.isDataView(value) && TYPED_ARRAY_LENGTH_GETTER.call(value) >= limit) {
+			const keys: string[] = [];
+			for (let index = 0; index < limit; index++) keys.push(`${index}`);
+			return keys;
+		}
+		return enumerable ? Object.keys(value) : Reflect.ownKeys(value);
 	} catch {
 		return [];
 	}
