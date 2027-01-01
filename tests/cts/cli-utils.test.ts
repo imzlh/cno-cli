@@ -550,21 +550,31 @@ Deno.test('cli: command flags remain command-scoped when placed in the prefix', 
     deepStrictEqual(unknownFlags(parseArgv(['--port=8000', 'run', 'entry.ts'])), ['--port']);
 });
 
-Deno.test('cli: eval aliases collect code as entry', () => {
+Deno.test('cli: eval aliases preserve source tokens, spelling and script arguments', () => {
     deepStrictEqual(parseArgv(['-e']).positional, []);
-    for (const { args, source, flag, inline, print } of [
+    for (const { args, source, flag, inline, print, scriptArgs = [] } of [
         { args: ['-e', 'console.log(1)'], source: 'console.log(1)', flag: '-e', inline: false, print: false },
         { args: ['--eval', 'console.log(2)'], source: 'console.log(2)', flag: '--eval', inline: false, print: false },
         { args: ['--eval=console.log(3)'], source: 'console.log(3)', flag: '--eval', inline: true, print: false },
         { args: ['-p', '1 + 1'], source: '1 + 1', flag: '-p', inline: false, print: true },
         { args: ['--print=1 + 2'], source: '1 + 2', flag: '--print', inline: true, print: true },
+        { args: ['-e', '-1', '--inspect'], source: '-1', flag: '-e', inline: false, print: false, scriptArgs: ['--inspect'] },
+        { args: ['-p', '-1', '--inspect'], source: '-1', flag: '-p', inline: false, print: true, scriptArgs: ['--inspect'] },
+        { args: ['-pe', '-1', '--inspect'], source: '-1', flag: '-pe', inline: false, print: true, scriptArgs: ['--inspect'] },
+        { args: ['-ep', '-1', '--inspect'], source: '-1', flag: '-ep', inline: false, print: true, scriptArgs: ['--inspect'] },
+        { args: ['-e', '--quiet'], source: '--quiet', flag: '-e', inline: false, print: false },
+        { args: ['--eval', '--', '-1'], source: '--', flag: '--eval', inline: false, print: false, scriptArgs: ['-1'] },
     ]) {
         const cli = parseArgv(args);
         strictEqual(cli.cmd, 'eval');
         strictEqual(cli.rawArgs.action, 'eval');
         strictEqual(cli.rawArgs.entry, source);
-        deepStrictEqual(cli.positional, [source]);
-        deepStrictEqual(cli.rawArgs.args, []);
+        deepStrictEqual(cli.positional, [source, ...scriptArgs]);
+        deepStrictEqual(cli.rawArgs.args, scriptArgs);
+        deepStrictEqual(cli.scriptArgs, scriptArgs);
+        deepStrictEqual(cli.kernelArgs, []);
+        deepStrictEqual(cli.commandArgs, []);
+        deepStrictEqual(unknownFlags(cli), []);
         deepStrictEqual(cli.flags, print ? { print: true } : {});
         deepStrictEqual(cli.rawArgs.evalToken, { flag, inline });
     }
@@ -769,18 +779,6 @@ Deno.test('cli: eval and aliases stop option parsing after source', () => {
         deepStrictEqual(cli.kernelArgs, []);
         deepStrictEqual(cli.commandArgs, []);
         deepStrictEqual(unknownFlags(cli), []);
-    }
-});
-
-Deno.test('cli: eval aliases consume dash-prefixed source and retain combined flag spelling', () => {
-    for (const flag of ['-e', '-p', '-pe', '-ep']) {
-        const cli = parseArgv([flag, '-1', '--inspect']);
-        strictEqual(cli.cmd, 'eval');
-        strictEqual(cli.rawArgs.entry, '-1');
-        deepStrictEqual(cli.rawArgs.evalToken, { flag, inline: false });
-        deepStrictEqual(cli.scriptArgs, ['--inspect']);
-        deepStrictEqual(cli.kernelArgs, []);
-        deepStrictEqual(cli.commandArgs, []);
     }
 });
 
@@ -1054,17 +1052,4 @@ Deno.test('cli: value flags do not consume option-shaped tokens', () => {
     const negative = parseArgv(['test', '--concurrency', '-2']);
     strictEqual(negative.flags.concurrency, '-2');
     deepStrictEqual(missingFlagValues(negative), []);
-});
-
-Deno.test('cli: eval aliases treat their next token as source without flag reinterpretation', () => {
-    const shortAlias = parseArgv(['-e', '--quiet']);
-    strictEqual(shortAlias.cmd, 'eval');
-    deepStrictEqual(shortAlias.positional, ['--quiet']);
-    deepStrictEqual(shortAlias.flags, {});
-
-    const longAlias = parseArgv(['--eval', '--', '-1']);
-    strictEqual(longAlias.cmd, 'eval');
-    strictEqual(longAlias.rawArgs.entry, '--');
-    deepStrictEqual(longAlias.scriptArgs, ['-1']);
-    deepStrictEqual(unknownFlags(longAlias), []);
 });
