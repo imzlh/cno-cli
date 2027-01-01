@@ -9,7 +9,7 @@ import { parseArgv, type ParsedCli } from '../cli';
 import { decodeWorkerRuntimeConfig } from '../config';
 import { CliExit } from '../command-error';
 import { C } from '../help';
-import { readTestChildResult, type TestChildMessage } from './test-result-pipe';
+import { readTestChildResult, type TestChildMessage, type TestResultPipeReader } from './test-result-pipe';
 import { readEnv } from '../env';
 
 const os = import.meta.use('os');
@@ -470,7 +470,8 @@ async function runOne(
     timeoutMs: number,
     env: Record<string, string>,
     scriptArgs: string[],
-): Promise<TestResult> {
+    activeWorkers: Set<(signal: CModuleSignals.Signal) => void>,
+): Promise<TestResult | undefined> {
     const start = performance.now();
     let child: ReturnType<typeof process.spawn>;
     try {
@@ -490,26 +491,33 @@ async function runOne(
             failedTests: [],
         };
     }
-    const waitPromise = child.wait();
+    let waitPromise: Promise<CModuleProcess.ExitInfo>;
+    try {
+        waitPromise = child.wait();
+    } catch (error) {
+        waitPromise = Promise.reject(error);
+    }
     let waitFailure: { error: unknown } | undefined;
     void waitPromise.catch(error => { waitFailure = { error }; });
     const cleanupSignals = new Set<CModuleSignals.Signal>();
     let settlement: Promise<CModuleProcess.ExitInfo | undefined> | undefined;
     const settle = (): Promise<CModuleProcess.ExitInfo | undefined> =>
         settlement ??= settleChild(child, waitPromise, undefined, signal => { cleanupSignals.add(signal); });
-    if (!child.ipc) {
-        killChildQuietly(child);
-        await settle();
-        return {
-            file,
-            passed: false,
-            duration: performance.now() - start,
-            error: 'test worker result pipe was not created',
-            failedTests: [],
-        };
-    }
-    const resultReader = readTestChildResult(child.ipc);
+    const cancellation = Promise.withResolvers<undefined>();
+    let interrupted = false;
+    const cancel = (signal: CModuleSignals.Signal): void => {
+        interrupted = true;
+        killChildQuietly(child, signal);
+        cancellation.resolve(undefined);
+    };
+    activeWorkers.add(cancel);
+    let resultReader: TestResultPipeReader | undefined;
     try {
+        if (!child.ipc) {
+            killChildQuietly(child);
+            throw new Error('test worker result pipe was not created');
+        }
+        resultReader = readTestChildResult(child.ipc);
         const toResult = async (received: TestChildMessage): Promise<TestResult> => {
             const info = await settle();
             let lifecycleError: string | undefined;
@@ -537,7 +545,8 @@ async function runOne(
             info => ({ kind: 'exit' as const, info }),
             error => ({ kind: 'wait-error' as const, error }),
         );
-        let outcome = await waitWithin(Promise.race([resultReader.outcome, exit]), timeoutMs);
+        let outcome = await waitWithin(Promise.race([resultReader.outcome, exit, cancellation.promise]), timeoutMs);
+        if (interrupted) return undefined;
         if (!outcome) {
             killChildQuietly(child);
             return {
@@ -566,8 +575,15 @@ async function runOne(
     } catch (e) {
         return { file, passed: false, duration: performance.now() - start, error: e, failedTests: [] };
     } finally {
-        resultReader.close();
-        await settle();
+        try {
+            resultReader?.close();
+        } finally {
+            try {
+                await settle();
+            } finally {
+                activeWorkers.delete(cancel);
+            }
+        }
     }
 }
 
@@ -587,6 +603,10 @@ async function runAll(
     const bail = flags['fail-fast'] === true ? 1 : bun?.options.bail;
     let failures = 0;
     const baseEnv = childEnv(flags, invocation);
+    const activeWorkers = new Set<(signal: CModuleSignals.Signal) => void>();
+    const guards: CModuleSignals.SignalHandler[] = [];
+    let interrupted: CModuleSignals.Signal | undefined;
+    const errors: unknown[] = [];
 
     async function worker(): Promise<void> {
         while (nextIndex < files.length) {
@@ -595,7 +615,8 @@ async function runAll(
                 const env = bun && bail && failures > 0
                     ? childEnv(flags, { ...invocation, bun: { ...bun, options: { ...bun.options, bail: bail - failures } } })
                     : baseEnv;
-                const result = await runOne(files[index]!, timeoutMs, env, scriptArgs);
+                const result = await runOne(files[index]!, timeoutMs, env, scriptArgs, activeWorkers);
+                if (interrupted !== undefined || !result) return;
                 results[index * runs + attempt] = result;
                 if (!result.passed) failures += Math.max(1, result.failedTests.length);
                 if (bail && failures >= bail) {
@@ -606,10 +627,35 @@ async function runAll(
         }
     }
 
-    for (let i = 0; i < Math.min(concurrency, files.length); i++) {
-        workers.push(worker());
+    try {
+        for (const name of ['SIGHUP', 'SIGINT', 'SIGQUIT', 'SIGTERM']) {
+            const signal = signals.signals[name];
+            if (signal === undefined) continue;
+            try {
+                guards.push(signals.signal(signal, () => {
+                    if (interrupted !== undefined) return;
+                    interrupted = signal;
+                    nextIndex = files.length;
+                    for (const cancel of activeWorkers) cancel(signal);
+                }));
+            } catch {}
+        }
+        for (let index = 0; index < Math.min(concurrency, files.length); index++) {
+            workers.push(worker());
+        }
+        for (const outcome of await Promise.allSettled(workers)) {
+            if (outcome.status === 'rejected') errors.push(outcome.reason);
+        }
+    } finally {
+        for (const guard of guards) {
+            try { guard.close(); } catch (error) { errors.push(error); }
+        }
     }
-    await Promise.all(workers);
+    if (interrupted !== undefined) {
+        if (!isWindows && (bun || interrupted !== signals.signals.SIGINT)) process.kill(os.pid, interrupted);
+        throw new CliExit(128 + interrupted);
+    }
+    if (errors.length) throw errors[0];
     return results;
 }
 

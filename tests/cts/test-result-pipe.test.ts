@@ -1,8 +1,12 @@
 import { deepStrictEqual, ok, strictEqual, throws } from 'node:assert';
+import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { readTestChildResult } from '../../src/commands/test-result-pipe.ts';
 import { collectTests, settleChild, shuffleFiles } from '../../src/commands/test.ts';
 import { withTempDir } from '../_helpers/temp.ts';
+import { withTimeout } from '../_helpers/timeout.ts';
+
+const nativeProcess = import.meta.use('process');
 
 async function runTestCli(args: string[], cwd?: string, env?: Record<string, string>): Promise<{ code: number; text: string }> {
     const output = await new Deno.Command(Deno.execPath(), {
@@ -148,6 +152,107 @@ Deno.test({ name: 'test runner preserves child reports and validates natural exi
         const cleanedUp = await runTestCli(['test', passing, '--concurrency=1', '--timeout=2000']);
         strictEqual(cleanedUp.code, 0, cleanedUp.text);
     });
+});
+
+Deno.test({
+    name: 'test runner interrupts active workers before exiting and stops queued files and reruns',
+    ignore: Deno.build.os !== 'linux',
+    timeout: 30000,
+    async fn() {
+        await withTempDir('test-runner-interrupt', async root => {
+            const env = { CTS_CACHE_DIR: join(root, 'cache'), NODE_OPTIONS: '', BUN_OPTIONS: '', CTS_SILENT: 'true' };
+            const setup = await runTestCli(['setup'], root, env);
+            strictEqual(setup.code, 0, setup.text);
+            for (const bun of [false, true]) for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP'] as const) {
+                const directory = join(root, (bun ? 'bun-' : 'deno-') + signal);
+                await Deno.mkdir(directory);
+                const files: string[] = [];
+                const roles = ['handled', 'ignored'];
+                for (const [index, role] of roles.entries()) {
+                    const file = join(directory, index + '-' + role + '.test.ts');
+                    files.push(file);
+                    await Deno.writeTextFile(file, `
+                        ${bun ? "import { test } from 'bun:test';" : 'const test = Deno.test;'}
+                        test('hold', async () => {
+                            setTimeout(() => Deno.exit(91), 10000);
+                            let finishing = false;
+                            for (const watched of new Set([${JSON.stringify(signal)}, 'SIGTERM'])) {
+                                Deno.addSignalListener(watched, () => {
+                                    Deno.writeTextFileSync(${JSON.stringify(role)} + '-' + watched, 'received');
+                                    if (${role === 'ignored'} || finishing) return;
+                                    finishing = true;
+                                    setTimeout(() => {
+                                        Deno.writeTextFileSync('finished', 'drained');
+                                        Deno.exit(0);
+                                    }, 100);
+                                });
+                            }
+                            Deno.writeTextFileSync(${JSON.stringify(role + '.starts')}, Deno.pid + '\\n', { append: true });
+                            Deno.writeTextFileSync(${JSON.stringify(role + '.tmp')}, String(Deno.pid));
+                            Deno.renameSync(${JSON.stringify(role + '.tmp')}, ${JSON.stringify(role + '.ready')});
+                            await new Promise(() => {});
+                        });
+                    `);
+                }
+                const queued = join(directory, '2-queued.test.ts');
+                files.push(queued);
+                await Deno.writeTextFile(queued, `Deno.writeTextFileSync('queued', 'started');
+                    ${bun ? "import { test } from 'bun:test'; test('queued', () => {});" : "Deno.test('queued', () => {});"}`);
+                const child = new Deno.Command('setsid', {
+                    args: [Deno.execPath(), '--no-lock', '--cached-only',
+                        ...(bun ? ['bun', 'test', '--parallel=2', '--rerun-each=2'] : ['test', '--concurrency=2']), ...files],
+                    cwd: directory, stdin: 'null', stdout: 'piped', stderr: 'piped', env,
+                }).spawn();
+                const pids: number[] = [];
+                const status = child.status.then(value => ({
+                    value, aliveAtExit: pids.map(pid => nativeProcess.isAlive(pid)),
+                    drainedAtExit: existsSync(join(directory, 'finished')),
+                    queuedAtExit: existsSync(join(directory, 'queued')),
+                }));
+                const output = child.output();
+                let waiting = true;
+                const readiness = (async () => {
+                    while (waiting && !roles.every(role => existsSync(join(directory, role + '.ready')))) {
+                        await new Promise(resolve => setTimeout(resolve, 5));
+                    }
+                    if (waiting) for (const role of roles) pids.push(Number(readFileSync(join(directory, role + '.ready'), 'utf8')));
+                })();
+                const label = (bun ? 'bun' : 'deno') + ' ' + signal;
+                try {
+                    await withTimeout(Promise.race([
+                        readiness,
+                        status.then(async ({ value }) => {
+                            const result = await output;
+                            throw new Error(label + ' exited before readiness: ' + value.code + '\n'
+                                + new TextDecoder().decode(result.stdout) + new TextDecoder().decode(result.stderr));
+                        }),
+                    ]), 5000, label + ' readiness');
+                    strictEqual(pids.length, roles.length, label);
+                    ok(pids.every(pid => pid > 0 && pid !== child.pid), label);
+                    Deno.kill(child.pid, signal);
+                    const exited = await withTimeout(status, 4000, label + ' exit');
+                    try { Deno.kill(-child.pid, 'SIGKILL'); } catch {}
+                    const result = await withTimeout(output, 1000, label + ' output');
+                    const diagnostic = label + '\n' + new TextDecoder().decode(result.stderr);
+                    deepStrictEqual(exited.aliveAtExit, [false, false], diagnostic);
+                    strictEqual(exited.drainedAtExit, true, diagnostic);
+                    strictEqual(exited.queuedAtExit, false, diagnostic);
+                    strictEqual(exited.value.code, 128 + import.meta.use('signals').signals[signal]!, diagnostic);
+                    strictEqual(exited.value.signal, !bun && signal === 'SIGINT' ? null : signal, diagnostic);
+                    for (const role of roles) {
+                        ok(existsSync(join(directory, role + '-' + signal)), diagnostic);
+                        strictEqual(readFileSync(join(directory, role + '.starts'), 'utf8').trim().split('\n').length, 1, diagnostic);
+                    }
+                    ok(existsSync(join(directory, 'ignored-SIGTERM')), diagnostic);
+                } finally {
+                    waiting = false;
+                    try { Deno.kill(-child.pid, 'SIGKILL'); } catch {}
+                    try { child.kill('SIGKILL'); } catch {}
+                    await Promise.allSettled([status, output, readiness]);
+                }
+            }
+        });
+    },
 });
 
 Deno.test('test discovery preserves extension scope and honors cno-host false markers', async () => {
