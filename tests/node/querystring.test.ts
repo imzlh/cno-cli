@@ -117,7 +117,7 @@ Deno.test('querystring: escape and unescape round-trip punctuation and UTF-8 cod
 
 Deno.test('querystring: parse passes plus signs as percent spaces to custom decoder', () => {
     const calls: string[] = [];
-    const o = querystring.parse('a+b=c+d', '&', '=', {
+    const o = querystring.parse('a+b=c+d&%41+%42=中%zz', '&', '=', {
         decodeURIComponent: (value) => {
             calls.push(value);
             return `decoded:${value}`;
@@ -125,7 +125,8 @@ Deno.test('querystring: parse passes plus signs as percent spaces to custom deco
     });
 
     strictEqual(o['decoded:a%20b'], 'decoded:c%20d');
-    deepStrictEqual(calls, ['a%20b', 'c%20d']);
+    strictEqual(o['decoded:%41%20%42'], 'decoded:中%zz');
+    deepStrictEqual(calls, ['a%20b', 'c%20d', '%41%20%42', '中%zz']);
 });
 
 Deno.test('querystring: parse tolerates malformed escapes and falls back when a custom decoder throws', () => {
@@ -179,6 +180,22 @@ Deno.test('querystring: parse only decodes segments holding a valid escape', () 
     // Incomplete escapes never arm the gate.
     deepStrictEqual(Object.entries(querystring.parse('k=%4')), [['k', '%4']]);
     deepStrictEqual(Object.entries(querystring.parse('k=%G1')), [['k', '%G1']]);
+
+    for (const [input, expected] of [
+        ['%41%42=中%zz', [['AB', '中%zz']]],
+        ['%41x%42=😀%zz', [['AxB', '😀%zz']]],
+        ['%41x%42=a+中%zz', [['AxB', 'a 中%zz']]],
+        ['%41%42%43=ÿ%', [['ABC', 'ÿ%']]],
+        ['%41%42=中', [['AB', '中']]],
+        ['%41+%42=中%zz', [['A B', '中%zz']]],
+        ['%41%42=%43中%zz', [['AB', 'C-%zz']]],
+    ] as const) {
+        for (const maxKeys of [undefined, 0, 1]) {
+            deepStrictEqual(Object.entries(querystring.parse(input, '&', '=', { maxKeys })), expected, input);
+        }
+    }
+    deepStrictEqual(Object.entries(querystring.parse('%41%42=中%zz&plain=中%zz')), [['AB', '中%zz'], ['plain', '中%zz']]);
+    deepStrictEqual(Object.entries(querystring.parse('%41%42::中%zz||plain::中%zz', '||', '::')), [['AB', '中%zz'], ['plain', '中%zz']]);
 });
 
 // Node matches sep and eq in one pass, with the eq test in the ELSE branch of
