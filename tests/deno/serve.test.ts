@@ -331,13 +331,21 @@ Deno.test({ name: 'deno: automaticCompression reaches the HTTP core', timeout: 1
     let connection: Deno.Conn | undefined;
     try {
         connection = await Deno.connect({ hostname: '127.0.0.1', port: server.addr.port });
-        await connection.write(new TextEncoder().encode(
-            'GET / HTTP/1.1\r\nHost: local\r\nAccept-Encoding: gzip\r\nConnection: close\r\n\r\n',
-        ));
-        const responseHead = await withTimeout(readUntil(connection, '\r\n\r\n'), 2000, 'compressed response head');
-        const headers = responseHead.slice(0, responseHead.indexOf('\r\n\r\n')).toLowerCase();
-        ok(headers.includes('\r\ncontent-encoding: gzip\r\n'), headers);
-        ok(headers.includes('\r\nvary: accept-encoding\r\n'), headers);
+        for (const method of ['HEAD', 'GET']) {
+            await connection.write(new TextEncoder().encode(
+                `${method} / HTTP/1.1\r\nHost: local\r\nAccept-Encoding: gzip\r\nConnection: ${method === 'HEAD' ? 'keep-alive' : 'close'}\r\n\r\n`,
+            ));
+            const response = await withTimeout(readUntil(connection, '\r\n\r\n'), 2000, `compressed ${method} response head`);
+            ok(response.startsWith('HTTP/1.1 200 '), response);
+            const boundary = response.indexOf('\r\n\r\n');
+            const headers = response.slice(0, boundary + 2).toLowerCase();
+            ok(headers.includes('\r\ncontent-encoding: gzip\r\n'), headers);
+            ok(headers.includes('\r\nvary: accept-encoding\r\n'), headers);
+            if (method === 'HEAD') {
+                strictEqual(response.slice(boundary + 4), '');
+                ok(!headers.includes('transfer-encoding:'), headers);
+            }
+        }
     } finally {
         connection?.close();
         await server.shutdown();

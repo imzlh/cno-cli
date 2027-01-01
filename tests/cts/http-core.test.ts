@@ -169,19 +169,22 @@ Deno.test('http response framing rejects status values outside the wire grammar'
 });
 
 Deno.test('http h1: 205 chunked responses send the required empty terminator', async () => {
-    const { connection, writes } = fakeH1Server('GET / HTTP/1.1\r\nHost: local\r\n\r\n');
-    try {
-        await connection.handleRequest(async () => {
-            const response = connection.currentResponse;
-            await response.writeHead(205, 'Reset Content', [['Transfer-Encoding', 'chunked']]);
-            await response.endResponse();
-        });
-        const wire = dec(concat(writes));
-        ok(wire.includes('transfer-encoding: chunked\r\n'));
-        ok(!wire.includes('content-length: 0\r\n'));
-        ok(wire.endsWith('\r\n\r\n0\r\n\r\n'));
-    } finally {
-        connection.close();
+    for (const method of ['GET', 'HEAD']) {
+        const { connection, writes } = fakeH1Server(`${method} / HTTP/1.1\r\nHost: local\r\n\r\n`);
+        try {
+            await connection.handleRequest(async () => {
+                const response = connection.currentResponse;
+                await response.writeHead(205, 'Reset Content', [['Transfer-Encoding', 'chunked']]);
+                await response.endResponse();
+            });
+            const wire = dec(concat(writes));
+            strictEqual(wire.includes('transfer-encoding: chunked\r\n'), method === 'GET');
+            strictEqual(wire.includes('content-length: 0\r\n'), method === 'HEAD');
+            if (method === 'GET') ok(wire.endsWith('\r\n\r\n0\r\n\r\n'));
+            else strictEqual(wire.slice(wire.indexOf('\r\n\r\n') + 4), '');
+        } finally {
+            connection.close();
+        }
     }
 });
 
@@ -226,12 +229,59 @@ async function fakeH1Client(responseText = 'HTTP/1.1 200 OK\r\nContent-Length: 2
     return { socket, connection, writes };
 }
 
+Deno.test('http h1 client closes and drops pending input after Connection close', async () => {
+    let closed = false;
+    let writes = 0;
+    const socket = {
+        write: async (_data: Uint8Array) => {
+            if (closed) throw new Error('socket closed');
+            writes++;
+        },
+        read: async () => enc(
+            'HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok'
+            + 'HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok',
+        ),
+        close: () => { closed = true; },
+    } as unknown as TcpSocket;
+    const connection = await h1.client.connect(socket, { hostname: 'example.test', port: 80, secure: false });
+    const request = { method: 'GET', url: '/', headers: [], body: null, httpVersion: '1.1' } as const;
+    const response = await h1.client.request(connection, request);
+    strictEqual(response.status, 200);
+    strictEqual(closed, true);
+    strictEqual(writes, 1);
+    await rejects(h1.client.request(connection, request), /socket closed/);
+    strictEqual(writes, 1);
+});
+
+Deno.test('http h1: request and response trailers stay separate from headers', async () => {
+    const { connection, writes } = await fakeH1Client(
+        'HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n'
+        + '2\r\nok\r\n0\r\nX-Trailer: tail\r\n\r\n',
+    );
+    try {
+        const request: RawRequest = {
+            method: 'POST', url: '/', headers: [], body: null, httpVersion: '1.1',
+            trailers: [['X-End', 'one'], ['X-End', 'two']],
+        };
+        await rejects(h1.client.request(connection, { ...request, headers: [['Content-Length', '0']] }), /Content-Length/);
+        strictEqual(writes.length, 0);
+        const response = await h1.client.request(connection, request);
+        ok(dec(writes[0]!).includes('transfer-encoding: chunked\r\n'));
+        strictEqual(dec(writes[1]!), '0\r\nX-End: one\r\nX-End: two\r\n\r\n');
+        deepStrictEqual(response.headers, [['transfer-encoding', 'chunked']]);
+        deepStrictEqual(response.trailers, [['x-trailer', 'tail']]);
+    } finally {
+        connection.close();
+    }
+});
+
 function fakeH1Server(requestText: string, write?: (bytes: Uint8Array) => Promise<void>) {
     const writes: Uint8Array[] = [];
     const state = {
         closes: 0,
         readable: null as ((bytes: Uint8Array | null) => void) | null,
         error: null as ((fault: Error) => void) | null,
+        readableReady: Promise.withResolvers<void>(),
     };
     let request: Uint8Array | null = enc(requestText);
     const socket = {
@@ -247,12 +297,114 @@ function fakeH1Server(requestText: string, write?: (bytes: Uint8Array) => Promis
         onReadable: (callback: (bytes: Uint8Array | null) => void, onError: (fault: Error) => void) => {
             state.readable = callback;
             state.error = onError;
+            state.readableReady.resolve();
         },
         stopReading: () => { state.readable = null; state.error = null; },
         close: () => { state.closes++; },
+        destroy: () => { state.closes++; },
     } as unknown as TcpSocket;
     return { connection: new H1ServerConnection(socket, false), writes, state };
 }
+
+Deno.test('http h1: timeout observer can take ownership without changing default close behavior', async () => {
+    const { connection, state } = fakeH1Server('');
+    const seen: string[] = [];
+    connection.setTimeoutObserver(async kind => {
+        seen.push(kind);
+        return true;
+    });
+    await connection.timeoutRequest('headers');
+    strictEqual(seen.join(','), 'headers');
+    strictEqual(state.closes, 0);
+    await connection.timeoutRequest('request');
+    strictEqual(seen.join(','), 'headers,request');
+    strictEqual(state.closes, 0);
+    const fallback = fakeH1Server('');
+    await fallback.connection.timeoutRequest('request');
+    strictEqual(fallback.state.closes, 1);
+    ok(dec(concat(fallback.writes)).startsWith('HTTP/1.1 408 Request Timeout'));
+    connection.close();
+});
+
+Deno.test('http h1: terminal close listeners run when close observers throw', () => {
+    for (const failure of [new Error('close observer failed'), undefined]) {
+        const { connection } = fakeH1Server('');
+        const terminalError = new Error('terminal close observer failed');
+        let terminalCloses = 0;
+        connection.on({ onClose() { throw failure; } });
+        connection.onTerminalClose(() => { throw terminalError; });
+        connection.onTerminalClose(() => { terminalCloses++; });
+        throws(() => connection.close(), error => error === failure);
+        strictEqual(terminalCloses, 1);
+        strictEqual(connection.isClosed(), true);
+    }
+});
+
+Deno.test('http h1: async timeout decisions preserve arriving bytes without blocking EOF', async () => {
+    for (const disconnected of [false, true]) {
+        const { connection, writes, state } = fakeH1Server(
+            'POST /late HTTP/1.1\r\nHost: local\r\nContent-Length: 5\r\n\r\nab',
+        );
+        const decision = Promise.withResolvers<boolean>();
+        connection.setTimeoutObserver(() => decision.promise);
+        const received: Array<[string, string]> = [];
+        const handle = async (request: RawRequest) => {
+            let body = '';
+            while (request.body) {
+                const bytes = await request.body();
+                if (bytes === null) break;
+                body += dec(bytes);
+            }
+            received.push([request.url, body]);
+            await connection.currentResponse.endResponse(request.url + body);
+        };
+        const handling = connection.handleRequest(handle);
+        const deadline = connection.timeoutRequest('headers');
+        let decided = false;
+        void deadline.then(() => { decided = true; });
+        try {
+            await withTimeout(state.readableReady.promise, 1000, 'async timeout reader');
+            ok(state.readable);
+            state.readable(enc('cdeGET /next HTTP/1.1\r\nHost: local\r\nConnection: close\r\n\r\n'));
+            if (disconnected) {
+                ok(state.readable);
+                state.readable(null);
+                strictEqual(await withTimeout(handling, 1000, 'EOF during timeout decision'), false);
+                strictEqual(state.closes, 1);
+                strictEqual(decided, false);
+                deepStrictEqual(received, []);
+                strictEqual(writes.length, 0);
+            } else {
+                decision.resolve(true);
+                await deadline;
+                strictEqual(await withTimeout(handling), true);
+                strictEqual(await withTimeout(connection.handleRequest(handle)), false);
+                deepStrictEqual(received, [['/late', 'abcde'], ['/next', '']]);
+                const wire = dec(concat(writes));
+                strictEqual(wire.split('HTTP/1.1 200 OK\r\n').length - 1, 2, wire);
+            }
+        } finally {
+            decision.resolve(true);
+            connection.close();
+            await deadline;
+            await handling;
+        }
+    }
+
+    const { connection } = fakeH1Server('');
+    const decision = Promise.withResolvers<boolean>();
+    connection.setTimeoutObserver(() => decision.promise);
+    const handling = connection.handleRequest(() => { throw new Error('EOF dispatched a request'); });
+    const deadline = connection.timeoutRequest('headers');
+    try {
+        strictEqual(await withTimeout(handling, 1000, 'EOF before timeout decision'), false);
+    } finally {
+        decision.resolve(true);
+        connection.close();
+        await deadline;
+        await handling;
+    }
+});
 
 Deno.test('http h1: server responses and streams retain their own keep-alive exchange', async () => {
     const { connection, writes, state } = fakeH1Server(
@@ -319,6 +471,25 @@ Deno.test('http h1: server responses and streams retain their own keep-alive exc
         connection.close();
     }
     strictEqual(terminalCloses, 1);
+});
+
+Deno.test('http h1: a queued close response stops pipelined dispatch immediately', async () => {
+    const { connection, writes } = fakeH1Server(
+        'GET /close HTTP/1.1\r\nHost: local\r\n\r\nGET /must-not-run HTTP/1.1\r\nHost: local\r\n\r\n',
+    );
+    connection.pipelining = true;
+    const paths: string[] = [];
+    try {
+        strictEqual(await connection.handleRequest(request => {
+            paths.push(request.url);
+            connection.currentResponse.headers.push(['connection', 'close']);
+            void connection.currentResponse.endResponse('done');
+        }), false);
+        deepStrictEqual(paths, ['/close']);
+        ok(dec(concat(writes)).includes('Connection: close\r\n'));
+    } finally {
+        connection.close();
+    }
 });
 
 Deno.test('http h1: response end joins pending writes before releasing the exchange', async () => {
@@ -571,6 +742,76 @@ Deno.test('http h1: response drain policy and upgrade handoff keep transport own
     }
 });
 
+Deno.test('http h1: pipelined upgrade waits for the last response byte and keeps read-ahead', async () => {
+    const blocked = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const { connection, writes, state } = fakeH1Server(
+        'GET /slow HTTP/1.1\r\nHost: local\r\n\r\n' +
+        'GET /echo HTTP/1.1\r\nHost: local\r\nConnection: Upgrade\r\nUpgrade: echo\r\n\r\nhead',
+        async bytes => {
+            if (dec(bytes) === '0\r\n\r\n') {
+                blocked.resolve();
+                await release.promise;
+            }
+        },
+    );
+    connection.pipelining = true;
+    try {
+        strictEqual(await withTimeout(connection.handleRequest(() => connection.currentResponse.endResponse('slow'))), true);
+        const upgrading = connection.handleRequest(() => connection.currentResponse.markUpgraded());
+        await withTimeout(blocked.promise);
+        strictEqual(connection.isUpgraded, false);
+        ok(state.readable);
+        state.readable(enc('more'));
+        release.resolve();
+        strictEqual(await withTimeout(upgrading), false);
+        ok(dec(concat(writes)).endsWith('4\r\nslow\r\n0\r\n\r\n'));
+        strictEqual(connection.isUpgraded, true);
+        strictEqual(dec(connection.takeUpgradeLeftover()!), 'headmore');
+        strictEqual(state.readable, null);
+    } finally {
+        release.resolve();
+        connection.close();
+    }
+});
+
+Deno.test('http h1: EOF cancels pipelined upgrades and parse failures behind stalled output', async () => {
+    for (const suffix of [
+        'CONNECT local:443 HTTP/1.1\r\nHost: local:443\r\n\r\n',
+        'GET /bad HTTP/1.1\r\nHost: local\r\nContent-Length: nope\r\n\r\n',
+        'GET /large HTTP/1.1\r\nHost: local\r\nX-Large: ' + 'a'.repeat(16384) + '\r\n\r\n',
+    ]) {
+        const stalled = Promise.withResolvers<void>();
+        const { connection, state, writes } = fakeH1Server(
+            'GET /slow HTTP/1.1\r\nHost: local\r\n\r\n' + suffix,
+        );
+        connection.pipelining = true;
+        let dispatched = false;
+        let following: Promise<boolean> | undefined;
+        try {
+            strictEqual(await withTimeout(connection.handleRequest(() => stalled.promise)), true);
+            following = connection.handleRequest(() => {
+                dispatched = true;
+                connection.currentResponse.markUpgraded();
+            });
+            void following.catch(() => {});
+            await withTimeout(state.readableReady.promise, 1000, 'pipelined rejection reader');
+            strictEqual(connection.isUpgraded, false);
+            ok(state.readable);
+            state.readable(null);
+            strictEqual(await withTimeout(following, 1000, 'pipelined cancellation'), false);
+            strictEqual(dispatched, false);
+            strictEqual(connection.isUpgraded, false);
+            strictEqual(state.closes, 1);
+            strictEqual(writes.length, 0);
+        } finally {
+            stalled.resolve();
+            connection.close();
+            await following?.catch(() => {});
+        }
+    }
+});
+
 Deno.test('http h1: client request drains StreamPoll with chunked framing', async () => {
     const { connection, writes } = await fakeH1Client();
     const chunks: Array<Uint8Array | null> = [enc('ab'), enc('cd'), null];
@@ -665,7 +906,7 @@ Deno.test('http h1: a null request body ends at the head', async () => {
     ok(!dec(concat(writes)).includes('transfer-encoding: chunked\r\n'));
 });
 
-Deno.test('http h1: bodyless responses skip decoding and preserve the next response', async () => {
+Deno.test('http h1: bodyless responses skip decoding and preserve connection policy', async () => {
     const cases = [
         { method: 'HEAD', status: 200, framing: ['content-length', '42'], tail: '' },
         { method: 'head', status: 200, framing: ['content-length', '42'], tail: '' },
@@ -706,6 +947,24 @@ Deno.test('http h1: bodyless responses skip decoding and preserve the next respo
         } finally {
             connection.close();
         }
+    }
+    for (const [version, connection, reusable] of [
+        ['1.1', '', true],
+        ['1.1', 'keep-alive', true],
+        ['1.1', 'close', false],
+        ['1.0', '', false],
+        ['1.0', 'keep-alive', true],
+        ['1.0', 'keep-alive, close', false],
+    ] as const) {
+        const parser = new HttpResponseParser(true);
+        const head = 'HTTP/1.1 103 Early Hints\r\nLink: </style.css>; rel=preload\r\n\r\n'
+            + `HTTP/${version} 200 OK\r\nContent-Encoding: gzip\r\n`
+            + (connection ? `Connection: ${connection}\r\n` : '') + '\r\n';
+        const result = parser.feed(enc(head + 'HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok'));
+        strictEqual(result?.bytesConsumed, enc(head).byteLength);
+        strictEqual(parser.isCompleted, true);
+        strictEqual(parser.canReuse, reusable, `${version} ${connection}`);
+        strictEqual(parser.getBodyChunks().length, 0);
     }
 });
 
@@ -947,7 +1206,7 @@ for (const { version, client } of [h1, h2]) {
     }, async () => {
         const hostname = '127.0.0.1';
         const payload = 'implicit response compression ✓'.repeat(96);
-        const server = new Server(async (_request, response) => {
+        const server = new Server(async (request, response) => {
             response.headers.push(['content-type', 'text/plain']);
             await response.write(payload.slice(0, 512));
             await response.end(payload.slice(512));
@@ -970,6 +1229,27 @@ for (const { version, client } of [h1, h2]) {
             strictEqual(headers.get('content-length'), null);
             strictEqual(headers.get('vary'), 'Accept-Encoding');
             strictEqual(dec(isH2 ? createDecompressor('gzip')!(response.body!) : response.body!), payload);
+
+            for (const coding of codecs) {
+                const head = await withTimeout(client.request(connection, {
+                    method: 'HEAD', httpVersion, url: '/', body: null,
+                    headers: [['host', hostname], ['accept-encoding', coding]],
+                }), 3000, `${coding} HEAD`);
+                const headHeaders = new Headers(head.headers);
+                strictEqual(head.status, 200);
+                strictEqual(headHeaders.get('content-encoding'), coding);
+                strictEqual(headHeaders.get('content-length'), null);
+                strictEqual(headHeaders.get('transfer-encoding'), null);
+                strictEqual(headHeaders.get('vary'), 'Accept-Encoding');
+                strictEqual(head.body?.byteLength ?? 0, 0);
+
+                const next = await withTimeout(client.request(connection, {
+                    method: 'GET', httpVersion, url: '/', body: null,
+                    headers: [['host', hostname]],
+                }), 3000, `GET after ${coding} HEAD`);
+                strictEqual(new Headers(next.headers).get('content-encoding'), null);
+                strictEqual(dec(next.body!), payload);
+            }
         } finally {
             if (connection) connection.destroy();
             else tcp.close();
@@ -1020,6 +1300,14 @@ for (const { version, client } of [h1, h2]) {
                     response.statusText = 'Bodyless Metadata';
                     response.headers.push(['x-head', 'bodyless']);
                     return;
+                case '/not-modified':
+                    await response.writeHead(304, 'Not Modified', [
+                        ['x-head', 'not-modified'], ['Content-Encoding', 'gzip'], ['Content-Length', '42'],
+                        ['Vary', 'Accept-Encoding'], ['ETag', '"cached-gzip"'],
+                    ]);
+                    await response.write('discarded');
+                    await response.end('discarded');
+                    return;
                 case '/snapshot-write': {
                     response.status = 201;
                     response.headers.push(['x-head', 'snapshot-write']);
@@ -1066,6 +1354,7 @@ for (const { version, client } of [h1, h2]) {
                 ['/bodyless', 204, 'bodyless', ''],
                 ['/snapshot-write', 201, 'snapshot-write', 'snapshot'],
                 ['/snapshot-end', 202, 'snapshot-end', 'finished'],
+                ['/not-modified', 304, 'not-modified', ''],
                 ['/sentinel', 201, 'streamed', 'streamed'],
             ] as const) {
                 const response = await withTimeout(client.request(connection, {
@@ -1076,6 +1365,13 @@ for (const { version, client } of [h1, h2]) {
                 strictEqual(headers.get('x-head'), head, url);
                 strictEqual(headers.get('link'), null, url);
                 strictEqual(response.body ? dec(response.body) : '', body, url);
+                if (url === '/not-modified') {
+                    strictEqual(headers.get('content-encoding'), 'gzip');
+                    strictEqual(headers.get('content-length'), '42');
+                    strictEqual(headers.get('vary'), 'Accept-Encoding');
+                    strictEqual(headers.get('etag'), '"cached-gzip"');
+                    strictEqual(headers.get('transfer-encoding'), null);
+                }
                 if (!isH2) {
                     if (url === '/hints') strictEqual(response.statusText, 'Accepted Metadata');
                     if (url === '/prepared') strictEqual(response.statusText, 'Prepared Metadata');
@@ -1179,6 +1475,15 @@ Deno.test('http: streaming and one-shot content codings share output limit and c
             strictEqual(dec(complete.decompress(wire)), 'payload');
             throws(() => complete.decompress(enc('trailing')), /Brotli decompress stream already finished/);
             strictEqual(complete.isActive, false);
+        }
+        if (coding === 'deflate' || coding === 'br') {
+            const trailing = concat([wire, new Uint8Array([0xff])]);
+            const sameChunk = new StreamingDecompressor(coding, 7);
+            throws(() => sameChunk.decompress(trailing), /(?:Deflate|Brotli).*trailing/);
+            const split = new StreamingDecompressor(coding, 7);
+            split.decompress(wire);
+            throws(() => split.decompress(new Uint8Array([0xff])), /(?:Deflate|Brotli).*already finished/);
+            throws(() => createDecompressor(coding, 7)!(trailing), /(?:Deflate|Brotli).*trailing/);
         }
         const reader = new StreamingDecompressor(coding, 6);
         throws(() => {
