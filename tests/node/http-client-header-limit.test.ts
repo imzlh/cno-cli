@@ -175,6 +175,22 @@ Deno.test({ name: 'http client: informational response header budgets reset befo
     }
 });
 
+Deno.test({ name: 'http client: maxHeaderSize counts trailer wire bytes and final delimiter', timeout: 10000 }, async () => {
+    const head = 'HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n';
+    const trailer = `0\r\nX:   ${'a'.repeat(56)}\r\n\r\n`;
+    strictEqual(Buffer.byteLength(trailer) - Buffer.byteLength('0\r\n'), 65);
+    const accepted = await responseFromWire(head + trailer, 65);
+    strictEqual(accepted.status, 200);
+    strictEqual(accepted.error, undefined);
+    const result = await responseFromWire(head + trailer, 64);
+    strictEqual(result.error?.code, 'HPE_HEADER_OVERFLOW');
+    strictEqual(result.status, undefined);
+
+    const emptyTrailer = await responseFromWire(`${head}0\r\nX:\r\n\r\n`, 5);
+    strictEqual(emptyTrailer.error?.code, 'HPE_HEADER_OVERFLOW');
+    strictEqual(emptyTrailer.status, undefined);
+});
+
 Deno.test({ name: 'http client: CONNECT response limits include the delimiter and preserve tunnel bytes', timeout: 10000 }, async () => {
     for (const prefix of ['', '\r\n\r\n']) {
         const header = `${prefix}HTTP/1.1 200 Connection Established\r\nX-Tunnel: ready\r\n\r\n`;
