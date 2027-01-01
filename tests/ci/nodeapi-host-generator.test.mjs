@@ -120,4 +120,36 @@ test('Node-API host generator emits proxy bindings for x64 and ARM64', async t =
             expected.map(({ proxy, target }) => [proxy, target]),
         );
     }
+
+    const args = [
+        generator, archive, join(repository, 'circu.js/src/mod_nodeapi.c'),
+        join(work, 'runtime-host.def'),
+        join(work, 'runtime-shim.def'),
+        join(work, 'runtime-bindings.h'),
+        join(work, 'runtime-masm.asm'), 'x64',
+    ];
+    const result = spawnSync(process.execPath, ['--import', preloader, ...args], { encoding: 'utf8' });
+    assert.equal(result.status, 0, result.stderr || result.error?.message);
+    const shim = readFileSync(args[4], 'utf8');
+    const exported = new Set(shim.trim().split(/\r?\n/).slice(2).map(line => line.trim().split('=')[0]));
+    for (const name of [
+        'node_api_create_external_string_latin1',
+        'node_api_create_external_string_utf16',
+        'node_api_create_property_key_latin1',
+        'node_api_create_property_key_utf8',
+        'node_api_create_property_key_utf16',
+        'node_api_create_buffer_from_arraybuffer',
+    ]) {
+        assert.ok(exported.has(name), `stable Node-API v10 export: ${name}`);
+    }
+    for (const name of [
+        'node_api_post_finalizer',
+        'node_api_create_object_with_properties',
+        'node_api_set_prototype',
+        'node_api_create_external_sharedarraybuffer',
+        'node_api_is_sharedarraybuffer',
+        'node_api_create_sharedarraybuffer',
+    ]) {
+        assert.ok(!exported.has(name), `experimental Node-API export: ${name}`);
+    }
 });

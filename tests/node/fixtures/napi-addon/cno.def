@@ -12,14 +12,46 @@
 
 LIBRARY cno.exe
 EXPORTS
+  node_api_create_buffer_from_arraybuffer
+  node_api_create_external_string_latin1
+  node_api_create_external_string_utf16
+  node_api_create_property_key_latin1
+  node_api_create_property_key_utf8
+  node_api_create_property_key_utf16
+  napi_create_reference
+  napi_delete_reference
+  napi_get_reference_value
+  napi_get_value_uint32
+  napi_get_version
+  napi_reference_ref
+  napi_reference_unref
+  napi_set_property
+  napi_create_dataview
   napi_create_function
   napi_create_int32
   napi_create_object
   napi_create_string_utf8
+  napi_create_typedarray
   napi_create_uint32
+  napi_get_arraybuffer_info
+  napi_get_boolean
+  napi_get_buffer_info
   napi_get_cb_info
   napi_get_dataview_info
+  napi_get_typedarray_info
   napi_get_value_int32
+  napi_get_value_int64
+  napi_is_buffer
+  napi_is_dataview
+  napi_is_detached_arraybuffer
   napi_wrap
   napi_add_finalizer
   napi_set_named_property
+  napi_fatal_exception
+  napi_create_threadsafe_function
+  napi_call_threadsafe_function
+  napi_release_threadsafe_function
+  napi_create_async_work
+  napi_queue_async_work
+  napi_delete_async_work
+  napi_throw_error

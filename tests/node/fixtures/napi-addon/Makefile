@@ -8,6 +8,7 @@
 ROOT := $(abspath ../../../..)
 INC  := $(ROOT)/circu.js/deps/nodeapi
 CC   ?= gcc
+NAPI_VERSION ?= 10
 
 UNAME_S := $(shell uname -s)
 UNAME_M := $(shell uname -m)
@@ -32,8 +33,8 @@ OUT ?= cno_napi_fixture-$(PLATFORM)-$(ARCH).node
 
 all: $(OUT)
 
-$(OUT): addon.c
-	$(CC) -shared -fPIC -O2 -o $@ $< -I$(INC) $(SHARED_LDFLAGS)
+$(OUT): addon.c cno.def Makefile
+	$(CC) -shared -fPIC -O2 -DNAPI_VERSION=$(NAPI_VERSION) -o $@ $< -I$(INC) $(SHARED_LDFLAGS)
 
 clean:
 	rm -f cno_napi_fixture*.node

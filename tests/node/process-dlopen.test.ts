@@ -2,7 +2,7 @@
  * process.dlopen — same Node-API loader as CJS require('*.node').
  * Success path: repo-local N-API fixture (built from addon.c if needed).
  */
-import { strictEqual, ok, throws } from 'node:assert';
+import { deepStrictEqual, strictEqual, ok, throws } from 'node:assert';
 import { existsSync, mkdtempSync, openSync, readSync, closeSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
@@ -20,10 +20,11 @@ const FIXTURE_DIR = fileURLToPath(new URL('./fixtures/napi-addon/', import.meta.
  * handed to a Windows cno.exe, which reported "is not a valid Win32
  * application" — a stale-artifact bug that looked like a missing dlopen.
  */
-const FIXTURE_NODE = join(
-    FIXTURE_DIR,
-    `cno_napi_fixture-${process.platform}-${process.arch}.node`,
-);
+const fixtureBase = join(FIXTURE_DIR, `cno_napi_fixture-${process.platform}-${process.arch}`);
+const FIXTURE_NODE = `${fixtureBase}.node`;
+const LEGACY_NODE = `${fixtureBase}-v8.node`;
+const FUTURE_NODE = `${fixtureBase}-v11.node`;
+const fixtureVersions = new Map([[FIXTURE_NODE, 10], [LEGACY_NODE, 8], [FUTURE_NODE, 11]]);
 
 type FixtureBuildResult =
     | { kind: 'built' }
@@ -123,7 +124,8 @@ function buildFixtureMsvc(): FixtureBuildResult {
         `lib /nologo "/def:${join(FIXTURE_DIR, 'cno.def')}" /out:cno.lib /machine:${machine} || exit /b 93`,
         // /IMPLIB keeps cl's .lib/.exp byproducts out of the repo; only the
         // .node itself (gitignored) is written into the fixture directory.
-        `cl /nologo /LD /O2 "/I${inc}" "${join(FIXTURE_DIR, 'addon.c')}" "/Fe:${FIXTURE_NODE}" /link cno.lib "/IMPLIB:${join(work, 'fixture.lib')}" || exit /b 96`,
+        ...Array.from(fixtureVersions, ([file, version]) =>
+            `cl /nologo /LD /O2 /DNAPI_VERSION=${version} "/I${inc}" "${join(FIXTURE_DIR, 'addon.c')}" "/Fe:${file}" /link cno.lib "/IMPLIB:${join(work, 'fixture.lib')}" || exit /b 96`),
         'exit /b 0',
     ].join('\r\n') + '\r\n');
 
@@ -172,13 +174,15 @@ function buildFixturePosix(): FixtureBuildResult {
     // A compound CC value (for example `ccache gcc`) is valid make syntax.
     // Its availability is decided by the actual build, never by a guessed parse.
 
-    const r = spawnSync('make', ['-C', FIXTURE_DIR, `OUT=${FIXTURE_NODE}`], { encoding: 'utf8' });
-    if (r.error || r.status !== 0) {
-        return {
-            kind: 'failed',
-            reason: [`make build failed (status ${r.status ?? r.signal})`, r.stdout, r.stderr, r.error?.message]
-                .filter(Boolean).join('\n'),
-        };
+    for (const [file, version] of fixtureVersions) {
+        const r = spawnSync('make', ['-C', FIXTURE_DIR, `OUT=${file}`, `NAPI_VERSION=${version}`], { encoding: 'utf8' });
+        if (r.error || r.status !== 0) {
+            return {
+                kind: 'failed',
+                reason: [`make build failed (status ${r.status ?? r.signal})`, r.stdout, r.stderr, r.error?.message]
+                    .filter(Boolean).join('\n'),
+            };
+        }
     }
     return { kind: 'built' };
 }
@@ -188,9 +192,10 @@ function buildFixturePosix(): FixtureBuildResult {
  * Returns the path, or null when no C toolchain is available to build it.
  */
 function ensureNapiFixture(): string | null {
-    if (existsSync(FIXTURE_NODE) && hasNativeObjectFormat(FIXTURE_NODE)
-        && statSync(FIXTURE_NODE).mtimeMs >= statSync(join(FIXTURE_DIR, 'addon.c')).mtimeMs
-        && statSync(FIXTURE_NODE).mtimeMs >= statSync(join(FIXTURE_DIR, 'cno.def')).mtimeMs) {
+    const sourceTime = Math.max(...['addon.c', 'cno.def', 'Makefile'].map(name =>
+        statSync(join(FIXTURE_DIR, name)).mtimeMs));
+    if (Array.from(fixtureVersions.keys()).every(file => hasNativeObjectFormat(file)
+        && statSync(file).mtimeMs >= sourceTime)) {
         return FIXTURE_NODE;
     }
 
@@ -205,11 +210,9 @@ function ensureNapiFixture(): string | null {
     if (result.kind === 'failed') {
         throw new Error(`failed to build N-API fixture in ${FIXTURE_DIR}:\n${result.reason}`);
     }
-    ok(existsSync(FIXTURE_NODE), `build succeeded but ${FIXTURE_NODE} missing`);
-    ok(
-        hasNativeObjectFormat(FIXTURE_NODE),
-        `${FIXTURE_NODE} is not a native object for ${process.platform}`,
-    );
+    for (const file of fixtureVersions.keys()) {
+        ok(hasNativeObjectFormat(file), `${file} is not a native object for ${process.platform}`);
+    }
     return FIXTURE_NODE;
 }
 
@@ -306,6 +309,93 @@ Deno.test({
 });
 
 Deno.test({
+    name: 'process.dlopen: Node-API 10 negotiates per-addon reference semantics',
+    ignore: napiFixture === null,
+    fn: () => {
+        type Addon = { version: number; inspectReference(value: unknown, count: number): unknown };
+        const modern = require(FIXTURE_NODE) as Addon;
+        const legacy = require(LEGACY_NODE) as Addon;
+        strictEqual(process.versions.napi, '10');
+        strictEqual(modern.version, 10);
+        strictEqual(legacy.version, 10);
+        for (const value of [null, undefined, false, 42, 7n, 'hello']) {
+            strictEqual(legacy.inspectReference(value, 1), 1, 'v8 requires napi_invalid_arg');
+            deepStrictEqual(modern.inspectReference(value, 1), { initial: value, count: 0 });
+            deepStrictEqual(modern.inspectReference(value, 0), { count: 0 });
+        }
+        for (const value of [Symbol('local'), Symbol.for('shared'), Symbol.iterator, {}, () => {}]) {
+            const expected = { initial: value, weak: value, count: 1 };
+            deepStrictEqual(modern.inspectReference(value, 1), expected);
+            deepStrictEqual(legacy.inspectReference(value, 0), expected);
+        }
+        const original = {};
+        const mod = { exports: original };
+        throws(() => process.dlopen(mod, FUTURE_NODE), /Node-API version 11.*10/i);
+        strictEqual(mod.exports, original);
+    },
+});
+
+Deno.test({
+    name: 'process.dlopen: Node-API 10 preserves string encodings, ownership and property keys',
+    ignore: napiFixture === null,
+    fn: () => {
+        const addon = require(FIXTURE_NODE) as { stringProperties(): Record<string, string> };
+        deepStrictEqual(addon.stringProperties(), {
+            '\xc3\xa9': '\xe9\0\xff',
+            '\xe9': '\ud83d\ude00\ud800',
+            '中\0文': '42',
+        });
+    },
+});
+
+const wideViewRanges = process.arch.endsWith('64') ? [[2 ** 32, 0], [0, 2 ** 32]] : [];
+
+type ViewAddon = {
+    bufferView(input: unknown, offset: number, length: number): Buffer | number;
+    createView(type: number, input: unknown, offset: number, length: number): ArrayBufferView | number;
+    getViewInfo(input: unknown): {
+        buffer: ArrayBufferLike; offset: number; length: number; bytes: number; detached: boolean;
+    } | number;
+};
+
+Deno.test({
+    name: 'process.dlopen: Node-API 10 Buffer views share storage and enforce bounds',
+    ignore: napiFixture === null,
+    fn: () => {
+        const addon = require(FIXTURE_NODE) as ViewAddon;
+        const bytes = new Uint8Array([10, 20, 30, 40]);
+        const view = addon.bufferView(bytes.buffer, 1, 2);
+        ok(Buffer.isBuffer(view));
+        strictEqual(view.buffer, bytes.buffer);
+        strictEqual(view.byteOffset, 1);
+        strictEqual(view.byteLength, 2);
+        deepStrictEqual(addon.getViewInfo(view), { buffer: bytes.buffer, offset: 1, length: 2, bytes: 2, detached: false });
+        view[0] = 50;
+        strictEqual(bytes[1], 50);
+        bytes[2] = 60;
+        strictEqual(view[1], 60);
+        const empty = addon.bufferView(bytes.buffer, 4, 0);
+        ok(Buffer.isBuffer(empty));
+        strictEqual(empty.byteLength, 0);
+        strictEqual(empty.byteOffset, 4);
+        const detached = new ArrayBuffer(2);
+        structuredClone(detached, { transfer: [detached] });
+        const detachedView = addon.bufferView(detached, 0, 0);
+        ok(Buffer.isBuffer(detachedView));
+        strictEqual(detachedView.buffer, detached);
+        strictEqual(detachedView.byteLength, 0);
+        throws(() => addon.bufferView(detached, 0, 1), RangeError);
+        strictEqual(addon.bufferView(bytes, 0, 1), 1, 'expected napi_invalid_arg');
+        strictEqual(addon.bufferView(new SharedArrayBuffer(4), 0, 1), 1, 'expected napi_invalid_arg');
+        for (const [offset, length] of [[3, 2], [5, 0], [1, 0xffffffff], ...wideViewRanges]) {
+            throws(() => addon.bufferView(bytes.buffer, offset, length), {
+                name: 'RangeError', code: 'ERR_OUT_OF_RANGE',
+            });
+        }
+    },
+});
+
+Deno.test({
     name: 'module: require loads and caches a native Node-API addon',
     ignore: napiFixture === null,
     fn: () => {
@@ -360,28 +450,119 @@ Deno.test({
 });
 
 Deno.test({
-    name: 'process.dlopen: napi_get_dataview_info ignores shadowed accessors',
+    name: 'process.dlopen: Node-API views use native constructors and enforce alignment and bounds',
     ignore: napiFixture === null,
     fn: () => {
-        const addon = requireNapiFixture();
-        const mod: { exports?: unknown } = { exports: {} };
-        process.dlopen(mod, addon);
-        const fn = (mod.exports as {
-            getDataViewInfo(view: DataView): { offset: number; length: number; buffer: ArrayBuffer };
-        }).getDataViewInfo;
-
-        const bytes = new Uint8Array([10, 20, 30, 40]);
-        const view = new DataView(bytes.buffer, 1, 2);
-        for (const name of ['buffer', 'byteOffset', 'byteLength']) {
-            Object.defineProperty(view, name, {
-                configurable: true,
-                get() { throw new Error(`napi_get_dataview_info read ${name}`); },
+        const { createView, getViewInfo } = require(FIXTURE_NODE) as ViewAddon;
+        const typedArrays = [
+            Int8Array, Uint8Array, Uint8ClampedArray, Int16Array, Uint16Array, Int32Array, Uint32Array,
+            Float32Array, Float64Array, BigInt64Array, BigUint64Array, Float16Array,
+        ];
+        const dataViewType = -1;
+        const uint16Type = typedArrays.indexOf(Uint16Array);
+        const shared = new SharedArrayBuffer(16);
+        for (const [type, constructor] of typedArrays.entries()) {
+            const typed = createView(type, shared, 8, 1);
+            ok(typed instanceof constructor, constructor.name);
+            strictEqual(typed.buffer, shared);
+            deepStrictEqual(getViewInfo(typed), {
+                buffer: shared, offset: 8, length: 1, bytes: constructor.BYTES_PER_ELEMENT, detached: false,
             });
         }
-        const result = fn(view);
-        strictEqual(result.offset, 1);
-        strictEqual(result.length, 2);
-        strictEqual(result.buffer, bytes.buffer);
+        const sharedView = createView(dataViewType, shared, 3, 5);
+        ok(sharedView instanceof DataView);
+        strictEqual(sharedView.buffer, shared);
+        deepStrictEqual(getViewInfo(sharedView), { buffer: shared, offset: 3, length: 5, bytes: 5, detached: false });
+        const buffer = new ArrayBuffer(8);
+        const words = createView(uint16Type, buffer, 2, 3);
+        ok(words instanceof Uint16Array);
+        strictEqual(words.buffer, buffer);
+        strictEqual(words.byteOffset, 2);
+        strictEqual(words.length, 3);
+        const descriptor = Object.getOwnPropertyDescriptor(globalThis, 'DataView')!;
+        let view;
+        try {
+            Object.defineProperty(globalThis, 'DataView', {
+                configurable: true,
+                get() { throw new Error('read global DataView'); },
+            });
+            view = createView(dataViewType, buffer, 1, 7);
+        } finally {
+            Object.defineProperty(globalThis, 'DataView', descriptor);
+        }
+        ok(view instanceof DataView);
+        strictEqual(view.buffer, buffer);
+        strictEqual(view.byteOffset, 1);
+        strictEqual(view.byteLength, 7);
+        view.setUint16(1, 0x4242);
+        strictEqual(words[0], 0x4242);
+        throws(() => createView(uint16Type, buffer, 1, 8), {
+            name: 'RangeError', code: 'ERR_NAPI_INVALID_TYPEDARRAY_ALIGNMENT',
+        });
+        const detached = new ArrayBuffer(1);
+        detached.transfer();
+        for (const type of [dataViewType, uint16Type]) {
+            strictEqual(createView(type, words, 0, 1), 1, 'expected napi_invalid_arg');
+            const empty = createView(type, buffer, 8, 0);
+            ok(typeof empty !== 'number');
+            strictEqual(empty.byteOffset, 8);
+            strictEqual(empty.byteLength, 0);
+            deepStrictEqual(getViewInfo(createView(type, detached, 0, 0)), {
+                buffer: detached, offset: 0, length: 0, bytes: 0, detached: true,
+            });
+            for (const [offset, length] of [[6, type === uint16Type ? 2 : 3], [10, 0], ...wideViewRanges]) {
+                throws(() => createView(type, buffer, offset, length), {
+                    name: 'RangeError',
+                    code: type === uint16Type ? 'ERR_NAPI_INVALID_TYPEDARRAY_LENGTH' : 'ERR_NAPI_INVALID_DATAVIEW_ARGS',
+                });
+            }
+        }
+    },
+});
+
+Deno.test({
+    name: 'process.dlopen: Node-API view metadata follows native storage across resize and detachment',
+    ignore: napiFixture === null,
+    fn: () => {
+        const { getViewInfo } = require(FIXTURE_NODE) as ViewAddon;
+        const buffer = new ArrayBuffer(8, { maxByteLength: 16 });
+        const words = new Uint16Array(buffer, 2, 3);
+        const view = new DataView(buffer, 1);
+        for (const input of [words, view]) {
+            for (const name of ['buffer', 'byteOffset', 'byteLength', 'length']) {
+                Object.defineProperty(input, name, {
+                    get() { throw new Error(`read shadowed ${name}`); },
+                });
+            }
+        }
+        for (const input of [buffer, Object.create(Buffer.prototype), new Proxy(words, {})]) {
+            strictEqual(getViewInfo(input), 1, 'expected napi_invalid_arg');
+        }
+        const descriptor = Object.getOwnPropertyDescriptor(globalThis, 'Buffer')!;
+        let info;
+        try {
+            Object.defineProperty(globalThis, 'Buffer', {
+                configurable: true,
+                get() { throw new Error('read global Buffer'); },
+            });
+            info = getViewInfo(words);
+        } finally {
+            Object.defineProperty(globalThis, 'Buffer', descriptor);
+        }
+        ok(typeof info !== 'number');
+        strictEqual(info.buffer, buffer);
+        deepStrictEqual(info, { buffer, offset: 2, length: 3, bytes: 6, detached: false });
+        deepStrictEqual(getViewInfo(view), { buffer, offset: 1, length: 7, bytes: 7, detached: false });
+        buffer.resize(4);
+        deepStrictEqual(getViewInfo(words), { buffer, offset: 0, length: 0, bytes: 0, detached: false });
+        deepStrictEqual(getViewInfo(view), { buffer, offset: 1, length: 3, bytes: 3, detached: false });
+        buffer.resize(9);
+        deepStrictEqual(getViewInfo(words), { buffer, offset: 2, length: 3, bytes: 6, detached: false });
+        deepStrictEqual(getViewInfo(view), { buffer, offset: 1, length: 8, bytes: 8, detached: false });
+        buffer.transfer();
+        for (const input of [words, view]) {
+            deepStrictEqual(getViewInfo(input), { buffer, offset: 0, length: 0, bytes: 0, detached: true });
+        }
     },
 });
 
@@ -410,5 +591,36 @@ Deno.test({
             /legacy Node\/V8|only Node-API|ERR_DLOPEN|Error loading shared library/i.test(msg),
             msg,
         );
+    }
+});
+
+Deno.test({
+    name: 'process.dlopen: Node-API v10 reports TSFN exceptions without leaking them into later callbacks',
+    ignore: napiFixture === null,
+    timeout: 15000,
+}, () => {
+    for (const path of [FIXTURE_NODE, LEGACY_NODE]) {
+        const child = spawnSync(process.execPath, ['eval', `
+            const addon = { exports: {} };
+            process.dlopen(addon, ${JSON.stringify(path)});
+            const events = [];
+            process.on('uncaughtException', (error, origin) => {
+                if (origin === 'uncaughtException') events.push(error.message);
+            });
+            process.on('warning', warning => {
+                if (warning.name === 'DeprecationWarning' && warning.message.includes('Uncaught Node-API callback')) {
+                    events.push(warning.code);
+                }
+            });
+            process.on('exit', () => console.log(events.sort().join(','), addon.exports.hello()));
+            addon.exports.queueCallbackErrors(() => {
+                events.push('invoked');
+                throw new Error('default');
+            }, new Error('fatal'));
+        `], { encoding: 'utf8', timeout: 5000 });
+        strictEqual(child.status, 0, child.stderr);
+        strictEqual(child.stdout.trim(), path === FIXTURE_NODE
+            ? 'complete,custom,default,fatal,finalize,invoked from-napi'
+            : 'DEP0168,DEP0168,DEP0168,complete,fatal,invoked from-napi');
     }
 });
