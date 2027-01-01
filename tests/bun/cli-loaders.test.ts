@@ -7,6 +7,80 @@ import { memoryImportWasm } from '../_helpers/wasm.ts';
 
 const offline = ['--cached-only', '--no-http', '--no-jsr', '--no-oxc'];
 
+Deno.test({ name: 'bun cli: unknown entry suffixes use TSX without executing imported or recognized assets', timeout: 90000 }, async () => {
+    await withTempDir('bun-unknown-entry', async root => {
+        const cache = join(root, 'cache');
+        prepareCache(cache);
+        const flags = ['bun', 'run', ...offline, '--no-lock'];
+        Deno.writeTextFileSync(join(root, 'bunfig.toml'), 'jsx = "react"\njsxFactory = "create"\n');
+        const importedSource = 'throw new Error("imported asset executed");';
+        Deno.writeTextFileSync(join(root, 'dependency.weird'), importedSource);
+        Deno.writeTextFileSync(join(root, 'settings.json'), '{"answer":42}');
+        Deno.writeFileSync(join(root, 'empty.wasm'), new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0]));
+        Deno.writeTextFileSync(join(root, 'asset.txt'), 'throw new Error("asset entry executed");');
+        const source = `
+            import asset from './dependency.weird';
+            import settings from './settings.json';
+            import wasm from './empty.wasm';
+            const create = (tag: string, props: unknown) => [tag, props];
+            const view = <output value={settings.answer as number} />;
+            console.log('ENTRY:' + JSON.stringify({
+                view, asset: asset instanceof Uint8Array && asset.length === ${importedSource.length},
+                wasm: Object.keys(wasm).length === 0,
+            }));
+        `;
+        const expected = { view: ['output', { value: 42 }], asset: true, wasm: true };
+        for (const name of ['entry.weird', '..hidden-tool']) {
+            Deno.writeTextFileSync(join(root, name), source);
+            const result = await runCno([...flags, './' + name], root, cache);
+            strictEqual(result.code, 0, outputOf(result));
+            deepStrictEqual(jsonLine(result, 'ENTRY:'), expected);
+        }
+        const asset = await runCno([...flags, './asset.txt'], root, cache);
+        strictEqual(asset.code, 0, outputOf(asset));
+        strictEqual(asset.stdout.trim(), '', outputOf(asset));
+        if (Deno.build.os !== 'windows') {
+            Deno.symlinkSync('entry.weird', join(root, 'linked.ts'));
+            const unknownTarget = await runCno([...flags, './linked.ts'], root, cache);
+            strictEqual(unknownTarget.code, 0, outputOf(unknownTarget));
+            deepStrictEqual(jsonLine(unknownTarget, 'ENTRY:'), expected);
+            Deno.symlinkSync('asset.txt', join(root, 'linked.js'));
+            const assetTarget = await runCno([...flags, './linked.js'], root, cache);
+            strictEqual(assetTarget.code, 0, outputOf(assetTarget));
+            strictEqual(assetTarget.stdout.trim(), '', outputOf(assetTarget));
+            Deno.writeTextFileSync(join(root, 'target.js'), 'console.log("TARGET:javascript");');
+            Deno.symlinkSync('target.js', join(root, 'linked.txt'));
+            const sourceTarget = await runCno([...flags, './linked.txt'], root, cache);
+            strictEqual(sourceTarget.code, 0, outputOf(sourceTarget));
+            strictEqual(sourceTarget.stdout.trim(), 'TARGET:javascript', outputOf(sourceTarget));
+        }
+    });
+});
+
+Deno.test({ name: 'bun cli: explicit entry loaders override unknown-suffix fallback and reject malformed source', timeout: 90000 }, async () => {
+    await withTempDir('bun-entry-loader-priority', async root => {
+        const cache = join(root, 'cache');
+        prepareCache(cache);
+        const flags = ['bun', 'run', ...offline, '--no-lock'];
+        Deno.writeTextFileSync(join(root, 'entry.weird'), 'const value: number = 7; console.log("TYPED:" + value);');
+        for (const loader of ['text', 'file']) {
+            const asset = await runCno([...flags, '--loader=.weird:' + loader, './entry.weird'], root, cache);
+            strictEqual(asset.code, 0, outputOf(asset));
+            strictEqual(asset.stdout.trim(), '', outputOf(asset));
+        }
+        const javascript = await runCno([...flags, '--loader=.weird:js', './entry.weird'], root, cache);
+        ok(javascript.code !== 0 && outputOf(javascript).includes('entry.weird'), outputOf(javascript));
+        for (const options of [['--loader=.weird:ts'], ['--loader=.weird:text', '--ext=ts']]) {
+            const typed = await runCno([...flags, ...options, './entry.weird'], root, cache);
+            strictEqual(typed.code, 0, outputOf(typed));
+            strictEqual(typed.stdout.trim(), 'TYPED:7', outputOf(typed));
+        }
+        Deno.writeTextFileSync(join(root, 'bad.weird'), 'not valid javascript!!!');
+        const malformed = await runCno([...flags, './bad.weird'], root, cache);
+        ok(malformed.code !== 0 && outputOf(malformed).includes('bad.weird'), outputOf(malformed));
+    });
+});
+
 Deno.test({ name: 'bun cli: configured loaders survive frozen resolution without changing ordinary cno imports', timeout: 90000 }, async () => {
     await withTempDir('bun-loaders', async root => {
         const cache = join(root, 'cache');

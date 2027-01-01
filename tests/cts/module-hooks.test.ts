@@ -8,10 +8,11 @@ import {
 } from '../../cts/src/module-hooks.ts';
 import { createConfig } from '../../cts/src/config.ts';
 import { ResolverSourceLoader } from '../../cts/src/load/adapter.ts';
-import { SourceCacheMode } from '../../cts/src/load/providers.ts';
+import { SourceCacheMode, type SourceLocation } from '../../cts/src/load/providers.ts';
 import { PayloadKind } from '../../cts/src/model/module.ts';
 import { ModuleResolver } from '../../cts/src/resolve/index.ts';
 import { V4Runtime } from '../../cts/src/runtime/v4.ts';
+import { Transformer } from '../../cts/src/source/transform.ts';
 import { ModuleOperation, moduleViewRef } from '../../cts/src/types.ts';
 import { joinPaths, toFileUrl } from '../../cts/src/utils/path.ts';
 import { withTempDir } from '../_helpers/temp.ts';
@@ -126,6 +127,129 @@ Deno.test('module hooks: skipped chains require an explicit short circuit', () =
     } finally {
         load.deregister();
     }
+});
+
+Deno.test('module hooks: default location mapping stays request-scoped and precedes hook payload selection', async () => {
+    await withTempDir('module-hook-default-location', async root => {
+        const directory = root.replaceAll('\\', '/');
+        const parent = joinPaths(directory, 'parent.js');
+        const entry = joinPaths(directory, 'entry.weird');
+        const entryUrl = toFileUrl(entry);
+        const asset = joinPaths(directory, 'asset.weird');
+        const assetUrl = toFileUrl(asset);
+        const redirected = joinPaths(directory, 'redirected.weird');
+        const redirectedUrl = toFileUrl(redirected);
+        const assetSource = 'throw new Error("mapped imported asset executed");';
+        Deno.writeTextFileSync(parent, 'export {};');
+        Deno.writeTextFileSync(asset, assetSource);
+        Deno.writeTextFileSync(entry, `
+            import asset from './asset.weird';
+            export const value: number = 42;
+            export const bytes = asset;
+            export const url = import.meta.url;
+        `);
+        Deno.writeTextFileSync(redirected, `
+            const create = (tag: string, props: unknown) => [tag, props];
+            export const value = <output answer={42 as number} />;
+            export const url = import.meta.url;
+        `);
+        const resolver = new ModuleResolver(createConfig({
+            cacheDir: joinPaths(directory, '.cache'), disableLock: true, silent: true,
+        }), directory);
+        const loader = new ResolverSourceLoader(resolver);
+        const runtime = new V4Runtime({ loader, transformer: new Transformer({ jsx: 'react', jsxPragma: 'create' }) });
+        const mapDefaultLocation = (location: SourceLocation): SourceLocation => location.payloadKind === PayloadKind.Bytes
+            ? { ...location, payloadKind: PayloadKind.JavaScript, lang: location.localPath === redirected ? 'tsx' : 'ts' }
+            : location;
+        const options = { mapDefaultLocation };
+        const formats: Array<{ specifier: string; format: string | null | undefined }> = [];
+        let controller: ReturnType<typeof registerModuleHooks> | undefined;
+        try {
+            for (const location of [loader.resolve(entry, parent, options), loader.resolveForInspection(entry, parent, options)]) {
+                strictEqual(location.specPath, entryUrl);
+                strictEqual(location.localPath, entry);
+                strictEqual(location.payloadKind, PayloadKind.JavaScript);
+                strictEqual(location.lang, 'ts');
+            }
+            const ordinary = loader.resolve(entry, parent);
+            strictEqual(ordinary.payloadKind, PayloadKind.Bytes);
+            strictEqual(ordinary.lang, undefined);
+            const attributed = await loader.resolveAsync(asset, parent, { ...options, attributes: { type: 'bytes' } });
+            strictEqual(attributed.specPath, assetUrl);
+            strictEqual(attributed.payloadKind, PayloadKind.Bytes);
+            const source = await runtime.resolveAsync(entry, parent, options);
+            strictEqual(source.specPath, entryUrl);
+            strictEqual(source.lang, 'ts');
+            const namespace = await runtime.evaluate(source);
+            strictEqual(namespace.value, 42);
+            strictEqual(namespace.url, entryUrl);
+            strictEqual(new TextDecoder().decode(namespace.bytes as Uint8Array), assetSource);
+            strictEqual(loader.resolve(asset, parent).payloadKind, PayloadKind.Bytes);
+            strictEqual((await loader.resolveAsync(entry, parent)).payloadKind, PayloadKind.Bytes);
+
+            controller = registerModuleHooks({
+                resolve(specifier, context, nextResolve) {
+                    if (specifier === 'short-bytes') return { url: assetUrl, format: 'bytes', shortCircuit: true };
+                    if (specifier === 'attribute-bytes') {
+                        return nextResolve(assetUrl, { ...context, importAttributes: { type: 'bytes' } });
+                    }
+                    const result = nextResolve(specifier === 'redirect' ? redirectedUrl
+                        : specifier === 'bytes' ? assetUrl : specifier, context);
+                    formats.push({ specifier, format: result.format });
+                    return specifier === 'bytes' ? { ...result, format: 'bytes' } : result;
+                },
+                load(url, context, nextLoad) {
+                    if (url === assetUrl) strictEqual(context.format, 'bytes');
+                    return nextLoad(url, context);
+                },
+            });
+            const forwardedUrl = entryUrl + '?forwarded';
+            const forwarded = await runtime.resolveAsync(forwardedUrl, parent, options);
+            strictEqual(forwarded.specPath, forwardedUrl);
+            strictEqual(forwarded.localPath, entry);
+            strictEqual(forwarded.lang, 'ts');
+            const forwardedNamespace = await runtime.evaluate(forwarded);
+            strictEqual(forwardedNamespace.value, 42);
+            strictEqual(forwardedNamespace.url, forwardedUrl);
+            strictEqual(new TextDecoder().decode(forwardedNamespace.bytes as Uint8Array), assetSource);
+            strictEqual(formats.find(result => result.specifier === forwardedUrl)?.format, 'module-typescript');
+            strictEqual(formats.find(result => result.specifier === './asset.weird')?.format, 'bytes');
+
+            const redirect = runtime.resolve('redirect', parent, options);
+            strictEqual(redirect.specPath, redirectedUrl);
+            strictEqual(redirect.localPath, redirected);
+            strictEqual(redirect.lang, 'tsx');
+            const redirectedNamespace = await runtime.evaluate(redirect);
+            deepStrictEqual(redirectedNamespace.value, ['output', { answer: 42 }]);
+            strictEqual(redirectedNamespace.url, redirectedUrl);
+
+            const bytes = runtime.resolve('bytes', parent, options);
+            strictEqual(bytes.specPath, moduleViewRef(assetUrl, 'binary'));
+            strictEqual(bytes.url, assetUrl);
+            strictEqual(bytes.localPath, asset);
+            strictEqual(bytes.payloadKind, PayloadKind.Bytes);
+            strictEqual(formats.find(result => result.specifier === 'bytes')?.format, 'module-typescript');
+            const bytesNamespace = await runtime.evaluate(bytes);
+            strictEqual(new TextDecoder().decode(bytesNamespace.default as Uint8Array), assetSource);
+            const shortBytes = await runtime.resolveAsync('short-bytes', parent, options);
+            strictEqual(shortBytes.specPath, bytes.specPath);
+            strictEqual(shortBytes.url, assetUrl);
+            strictEqual(shortBytes.payloadKind, PayloadKind.Bytes);
+            strictEqual(await runtime.evaluate(shortBytes), bytesNamespace);
+            const attributeBytes = runtime.resolve('attribute-bytes', parent, options);
+            strictEqual(attributeBytes.specPath, assetUrl);
+            strictEqual(attributeBytes.localPath, asset);
+            strictEqual(attributeBytes.payloadKind, PayloadKind.Bytes);
+            const assetNamespace = await runtime.evaluate(attributeBytes);
+            strictEqual(new TextDecoder().decode(assetNamespace.default as Uint8Array), assetSource);
+            notStrictEqual(assetNamespace, bytesNamespace);
+        } finally {
+            controller?.deregister();
+            runtime.dispose();
+            loader.extensions.dispose();
+            resolver.close();
+        }
+    });
 });
 
 Deno.test('module hooks: adapter preserves resolution identity and forwarded source language', async () => {

@@ -1,7 +1,16 @@
 import { FileLookup, resolveLocalFilePath } from '../cts/src/resolve/pkg';
-import { cwd, dirname, fileUrlToPath, hasSchemeId, isAbsolute, joinPaths, resolvePath, schemeId, toFileUrl } from '../cts/src/utils/path';
+import type { SourceLocation } from '../cts/src/load/providers';
+import { PayloadKind } from '../cts/src/model/module';
+import type { ConfigOptions } from '../cts/src/types';
+import { cwd, dirname, fileUrlToPath, hasSchemeId, isAbsolute, joinPaths, moduleExtension, resolvePath, schemeId, toFileUrl } from '../cts/src/utils/path';
 
 const fs = import.meta.use('fs');
+
+const BUN_NON_SOURCE_ENTRY_EXTENSIONS = new Set([
+    '.json', '.jsonc', '.json5', '.toml', '.wasm', '.node',
+    '.txt', '.text', '.yaml', '.yml', '.css', '.sqlite',
+    '.md', '.markdown', '.sh', '.html',
+]);
 
 /** URL schemes exclude Windows drive letters and absolute filesystem paths. */
 export function hasUrlScheme(entry: string): boolean {
@@ -15,6 +24,25 @@ export function entryUrl(entry: string): string {
 export function sourceExtension(value: string | boolean | undefined): string | undefined {
     if (typeof value !== 'string') return undefined;
     return (value.startsWith('.') ? value.slice(1) : value) || undefined;
+}
+
+export function entrySourceLanguage(
+    location: SourceLocation,
+    config: Pick<ConfigOptions, 'bun' | 'loaders'>,
+    explicitExt?: string,
+): string | undefined {
+    if (explicitExt !== undefined) return explicitExt;
+    if (location.payloadKind !== PayloadKind.Bytes || location.lang !== undefined ||
+        location.localPath === undefined) return undefined;
+    const scheme = schemeId(location.specPath);
+    if (scheme !== 'file' && scheme !== 'npm') return undefined;
+    const extension = moduleExtension(location.localPath);
+    if (config.loaders?.[extension] !== undefined) return undefined;
+    if (extension === '') return config.bun ? 'tsx' : 'ts';
+    if (config.bun ? BUN_NON_SOURCE_ENTRY_EXTENSIONS.has(extension) : extension === '.css' || extension === '.node') {
+        return undefined;
+    }
+    return config.bun ? 'tsx' : 'js';
 }
 
 /** Resolve a user-supplied target into an absolute entry path and its parent directory. */

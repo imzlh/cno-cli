@@ -11,6 +11,7 @@ import type { LoaderApplication } from './application';
 import { transformJsxCapture } from './bun-loaders';
 import { createBunPackEntry } from './pack-bun';
 import { stripSourceMappingURLBytes } from './pack-sourcemap';
+import { entrySourceLanguage } from '../utils';
 
 const fs = import.meta.use('fs');
 const engine = import.meta.use('engine');
@@ -189,6 +190,8 @@ export async function writePack(
 
     try {
         const entryInfo = context.resolver.resolve(entrySpecifier, `${projectDir}/<pack>`);
+        const entryLang = entrySourceLanguage({ ...entryInfo, payloadKind: payloadKind(entryInfo.fileKind) },
+            context.config, options.entryLang);
         const blob = new BlobBuilder();
         const fileSnapshots = new Map<string, FileSnapshot>();
         const captureFile = (localPath: string): FileSnapshot => {
@@ -204,7 +207,7 @@ export async function writePack(
             return snapshot;
         };
         const sourceLanguage = (specPath: string, localPath: string): string | undefined => {
-            const lang = (specPath === entryInfo.specPath ? options.entryLang : undefined)
+            const lang = (specPath === entryInfo.specPath ? entryLang : undefined)
                 ?? context.resolver.getInfo(specPath).lang
                 ?? (moduleExtension(localPath).slice(1) || undefined);
             return lang?.toLowerCase();
@@ -261,7 +264,7 @@ export async function writePack(
             preloads: options.preloads,
             fullGraph: true,
             reportSummary: false,
-            fileKindOverrides: options.entryLang
+            fileKindOverrides: entryLang
                 ? new Map<string, FileKind>([[entryInfo.specPath, 'source']])
                 : undefined,
         });
@@ -331,7 +334,7 @@ export async function writePack(
         const modules: Record<string, PackModuleEntry> = Object.create(null);
 
         for (const { m, id } of classified) {
-            const fileKind = m.specPath === entryInfo.specPath && options.entryLang
+            const fileKind = m.specPath === entryInfo.specPath && entryLang
                 ? 'source'
                 : m.fileKind ?? guessFileKind(m.localPath);
             const { snapshot, lang } = fileKind === 'source'

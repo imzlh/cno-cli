@@ -426,7 +426,7 @@ Deno.test({ name: 'cli stage: run exposes entry metadata and Deno.mainModule to 
     });
 });
 
-Deno.test({ name: 'cli stage: run defaults stdin and extensionless entries to TypeScript', timeout: 15000 }, async () => {
+Deno.test({ name: 'cli stage: run selects source languages without executing imported assets', timeout: 30000 }, async () => {
     await withTempDir('cli-run-default-ts', async (root) => {
         const stdin = await runCnoWithInput(['run', '-'], 'const x: string = "foo"; console.log(x);\n', root, undefined, 10_000);
         strictEqual(stdin.code, 0, stdin.stderr);
@@ -434,16 +434,54 @@ Deno.test({ name: 'cli stage: run defaults stdin and extensionless entries to Ty
 
         const extensionless = join(root, 'extensionless');
         await Deno.writeTextFile(extensionless, 'const x: string = "foo"; console.log(x);\n');
-        const extlessRun = await runCno(['run', extensionless], root);
-        strictEqual(extlessRun.code, 0, extlessRun.stderr);
-        strictEqual(extlessRun.stdout.trim(), 'foo');
+        for (const entry of [extensionless, pathToFileURL(extensionless).href]) {
+            const extlessRun = await runCno(['run', entry], root);
+            strictEqual(extlessRun.code, 0, extlessRun.stderr);
+            strictEqual(extlessRun.stdout.trim(), 'foo');
+        }
+
+        const packageDir = join(root, 'node_modules', 'entry-package');
+        await Deno.mkdir(packageDir, { recursive: true });
+        await Deno.writeTextFile(join(packageDir, 'package.json'), JSON.stringify({
+            name: 'entry-package', version: '1.0.0',
+        }));
+        const packageEntry = join(packageDir, 'tool');
+        await Deno.writeTextFile(packageEntry, 'const value: string = "package-entry"; console.log(value);\n');
+        const packageRun = await runCno(['run', packageEntry], root);
+        strictEqual(packageRun.code, 0, packageRun.stderr);
+        strictEqual(packageRun.stdout.trim(), 'package-entry');
 
         const asTsJs = join(root, 'as_ts.js');
         await Deno.writeTextFile(asTsJs, 'const x: string = "foo"; console.log(x);\n');
-        const extFlag = await runCno(['run', '--ext=ts', asTsJs], root);
-        strictEqual(extFlag.code, 0, extFlag.stderr);
-        strictEqual(extFlag.stdout.trim(), 'foo');
-        ok(!extFlag.stderr.includes('unknown flag --ext'), extFlag.stderr);
+        const typedUnknown = join(root, 'typed.unknown');
+        await Deno.writeTextFile(typedUnknown, 'const value: string = "foo"; console.log(value);\n');
+        for (const entry of [asTsJs, typedUnknown]) {
+            const extFlag = await runCno(['run', '--ext=ts', entry], root);
+            strictEqual(extFlag.code, 0, extFlag.stderr);
+            strictEqual(extFlag.stdout.trim(), 'foo');
+            ok(!extFlag.stderr.includes('unknown flag --ext'), extFlag.stderr);
+        }
+
+        const malformed = join(root, 'malformed.unknown');
+        await Deno.writeTextFile(malformed, 'const = ;\n');
+        for (const entry of [typedUnknown, malformed]) {
+            const invalid = await runCno(['run', entry], root);
+            strictEqual(invalid.code, 1, invalid.stdout + invalid.stderr);
+            ok(invalid.stderr.trim().length > 0, invalid.stderr);
+            strictEqual(invalid.stdout.trim(), '');
+        }
+
+        const assetSource = 'throw new Error("imported asset executed");';
+        await Deno.writeTextFile(join(root, 'asset.unknown'), assetSource);
+        const unknown = join(root, 'entry.unknown');
+        await Deno.writeTextFile(unknown, `
+            import asset from './asset.unknown';
+            console.log('UNKNOWN:' + (asset instanceof Uint8Array &&
+                new TextDecoder().decode(asset) === ${JSON.stringify(assetSource)}));
+        `);
+        const unknownRun = await runCno(['run', unknown], root);
+        strictEqual(unknownRun.code, 0, unknownRun.stderr);
+        strictEqual(unknownRun.stdout.trim(), 'UNKNOWN:true');
     });
 });
 

@@ -114,14 +114,12 @@ export async function runPack(
         console.error(`${C.warn('⚠')} Pack failed: --ext must be one of ${[...PACK_LANGS].join(', ')}`);
         throw new CliExit(1);
     }
-    const defaultLang = config?.bun ? 'tsx' : 'ts';
-    const entryLang = explicitExt ?? (extname(localEntry) === '' ? defaultLang : undefined);
     const preloads = config?.bun && kernel
         ? { parent: joinPaths(outputDir, PRELOAD_PARENT), specifiers: kernel.preloads }
         : undefined;
     const app = createLoaderApplication(cfg, projectDir, { execution: false });
     try {
-        const manifest = await writePack(app, entry, projectDir, outPath, { entryLang, preloads });
+        const manifest = await writePack(app, entry, projectDir, outPath, { entryLang: explicitExt, preloads });
         if (flags['silent'] !== true) {
             const size = fs.stat(outPath).size;
             console.log(`${C.green('✔')} Packed ${Object.keys(manifest.modules).length} modules (${fmtBytes(size)})`);

@@ -7,7 +7,7 @@ import { errMsg } from '../../cts/src/utils/misc';
 import { extname, fileUrlToPath, isAbsolute, joinPaths, resolvePath, schemeId, toFileUrl, toHostPath } from '../../cts/src/utils/path';
 import { ModuleOperation, type ConfigOptions } from '../../cts/src/types';
 import { dispatchLoadEvent } from '../../cts/src/runtime/event-mux';
-import { canonicalEntryAndDir, entryUrl, hasUrlScheme, sourceExtension } from '../utils';
+import { canonicalEntryAndDir, entrySourceLanguage, entryUrl, sourceExtension } from '../utils';
 import { CliCommandError } from '../command-error';
 import type { Args } from '../../cno/src/utils/args';
 import { flagsToConfig, projectConfig } from '../config';
@@ -157,10 +157,13 @@ export async function runFile(opts: RunOpts): Promise<void> {
                     ? await runtime.evaluateSourceEntry(source, toFileUrl(runEntry), options)
                     : await runtime.evaluateSource(source, toFileUrl(runEntry), options);
             } else {
-                let location = await runtime.resolveAsync(runEntry, parent);
-                const lang = npmBinSourceEntry ? 'js' : !resolved.npmBin && (
-                    explicitExt !== undefined || (!hasUrlScheme(runEntry) && extname(runEntry) === '')
-                ) ? sourceLang : undefined;
+                let location = await runtime.resolveAsync(runEntry, parent, resolved.npmBin ? undefined : {
+                    mapDefaultLocation(location) {
+                        const lang = entrySourceLanguage(location, application.config);
+                        return lang === undefined ? location : { ...location, payloadKind: PayloadKind.JavaScript, lang };
+                    },
+                });
+                const lang = resolved.npmBin ? npmBinSourceEntry ? 'js' : undefined : explicitExt;
                 if (lang !== undefined) location = { ...location, payloadKind: PayloadKind.JavaScript, lang };
                 if (asMain) runtime.setEntry(location);
                 namespace = await runtime.evaluate(location);
